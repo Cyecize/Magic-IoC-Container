@@ -47,8 +47,14 @@ public class DependencyContainerInternal implements DependencyContainer {
     @Override
     public void reload(ServiceDetails serviceDetails) {
         final Object newInstance = this.createFreshInstance(serviceDetails);
-        ObjectInstantiationUtils.destroyInstance(serviceDetails);
-        serviceDetails.setInstance(newInstance);
+        final Object oldInstance;
+        synchronized (serviceDetails) {
+            oldInstance = serviceDetails.getActualInstance();
+            serviceDetails.setInstance(newInstance);
+        }
+        if (oldInstance != null && oldInstance != newInstance) {
+            ObjectInstantiationUtils.invokePreDestroy(serviceDetails, oldInstance);
+        }
     }
 
     @Override
@@ -78,11 +84,15 @@ public class DependencyContainerInternal implements DependencyContainer {
             throw new IllegalArgumentException(String.format(SERVICE_NOT_FOUND_FORMAT, serviceType.getName()));
         }
 
-        if (destroyOldInstance) {
-            ObjectInstantiationUtils.destroyInstance(serviceDetails);
+        final Object oldInstance;
+        synchronized (serviceDetails) {
+            oldInstance = serviceDetails.getActualInstance();
+            serviceDetails.setInstance(serviceInstance);
         }
 
-        serviceDetails.setInstance(serviceInstance);
+        if (destroyOldInstance && oldInstance != null && oldInstance != serviceInstance) {
+            ObjectInstantiationUtils.invokePreDestroy(serviceDetails, oldInstance);
+        }
     }
 
     @Override

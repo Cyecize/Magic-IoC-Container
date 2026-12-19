@@ -243,4 +243,89 @@ class MagicIoCExtensibilityAndConcurrencyTest {
             assertEquals(24, concurrentLookups.get());
         }
     }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @Target(ElementType.METHOD)
+    public @interface WrapCall {}
+
+    @Service
+    public static class WrapCallAspect implements com.cyecize.ioc.handlers.ServiceMethodAspectHandler<WrapCall> {
+        @Override
+        public Object proceed(WrapCall ann, java.lang.reflect.Method method, Object[] params,
+                              com.cyecize.ioc.handlers.MethodInvocationChain chain) throws Exception {
+            return "wrapped:" + chain.proceed();
+        }
+    }
+
+    @Service
+    @com.cyecize.ioc.annotations.Scope(ScopeType.PROTOTYPE)
+    public static class AspectedProtoService {
+        private static final AtomicInteger SEQ = new AtomicInteger();
+        private final int id = SEQ.incrementAndGet();
+
+        @WrapCall
+        public String describe() {
+            return "proto-" + this.id;
+        }
+    }
+
+    @Service
+    @com.cyecize.ioc.annotations.Scope(ScopeType.PROXY)
+    public static class ReloadableProxyService {
+        private static final AtomicInteger SEQ = new AtomicInteger();
+        private final int generation = SEQ.incrementAndGet();
+
+        public int getGeneration() {
+            return this.generation;
+        }
+    }
+
+    @Test
+    void aspectedPrototypeReusesSingleCachedProxyClassAndConcurrentReloadNeverSeesNull() throws Exception {
+        MagicConfiguration cfg = new MagicConfiguration()
+                .scanning()
+                .addAdditionalClassesForScanning(Map.of(
+                        WrapCallAspect.class, Service.class,
+                        AspectedProtoService.class, Service.class,
+                        ReloadableProxyService.class, Service.class
+                ))
+                .and().build();
+
+        try (DependencyContainer container = MagicInjector.run(new File[0], cfg);
+             ExecutorService pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            // 1. Aspected PROTOTYPE must return distinct instances sharing ONE cached ByteBuddy Class<?>
+            AspectedProtoService first = container.getService(AspectedProtoService.class);
+            Class<?> firstClass = first.getClass();
+            assertTrue(first.describe().startsWith("wrapped:proto-"));
+            for (int i = 0; i < 30; i++) {
+                AspectedProtoService next = container.getService(AspectedProtoService.class);
+                assertNotSame(first, next);
+                assertSame(firstClass, next.getClass(),
+                        "Aspected PROTOTYPE must reuse cached ByteBuddy proxy Class<?> (no Metaspace leak)");
+                assertTrue(next.describe().startsWith("wrapped:proto-"));
+            }
+
+            // 2. Concurrent reload() must NEVER expose a null target to readers
+            ReloadableProxyService proxy = container.getService(ReloadableProxyService.class);
+            java.util.concurrent.atomic.AtomicBoolean running = new java.util.concurrent.atomic.AtomicBoolean(true);
+            Future<?> reloader = pool.submit(() -> {
+                for (int i = 0; i < 50; i++) {
+                    container.reload(ReloadableProxyService.class);
+                }
+                running.set(false);
+            });
+            List<Future<?>> readers = new ArrayList<>();
+            for (int t = 0; t < 8; t++) {
+                readers.add(pool.submit(() -> {
+                    while (running.get()) {
+                        assertTrue(proxy.getGeneration() > 0);
+                    }
+                }));
+            }
+            reloader.get();
+            for (Future<?> r : readers) {
+                r.get();
+            }
+        }
+    }
 }

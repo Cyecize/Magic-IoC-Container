@@ -69,12 +69,14 @@ public class ServiceBeanDetails extends ServiceDetails {
         }
 
         if (super.getScopeType() == ScopeType.PROTOTYPE) {
-            if (super.getActualInstance() == null) {
-                return null;
-            }
-
             if (super.instanceRequested.compareAndSet(false, true)) {
-                return super.getActualInstance();
+                final Object initial = super.getActualInstance();
+                super.setInstance(null);
+                if (initial == null) {
+                    super.instanceRequested.set(false);
+                    return null;
+                }
+                return initial;
             }
 
             return ObjectInstantiationUtils.createNewInstance(this);

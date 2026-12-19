@@ -142,13 +142,14 @@ public class ServiceDetails {
         }
 
         if (this.getScopeType() == ScopeType.PROTOTYPE) {
-            if (this.instance == null) {
-                return null;
-            }
-
             final Object target;
             if (this.instanceRequested.compareAndSet(false, true)) {
                 target = this.instance;
+                this.instance = null; // Release initial instance once handed off so it is never retained forever
+                if (target == null) {
+                    this.instanceRequested.set(false);
+                    return null;
+                }
             } else {
                 target = ObjectInstantiationUtils.createNewInstance(this);
             }

@@ -134,15 +134,22 @@ public class ObjectInstantiationUtils {
     }
 
     public static void destroyInstance(ServiceDetails serviceDetails) throws PreDestroyExecutionException {
-        final Object actualInstance = serviceDetails.getActualInstance();
-        if (serviceDetails.getPreDestroyMethod() != null && actualInstance != null) {
+        final Object actualInstance;
+        synchronized (serviceDetails) {
+            actualInstance = serviceDetails.getActualInstance();
+            serviceDetails.setInstance(null);
+        }
+        invokePreDestroy(serviceDetails, actualInstance);
+    }
+
+    public static void invokePreDestroy(ServiceDetails serviceDetails, Object instanceToDestroy)
+            throws PreDestroyExecutionException {
+        if (serviceDetails.getPreDestroyMethod() != null && instanceToDestroy != null) {
             try {
-                serviceDetails.getPreDestroyMethod().invoke(actualInstance);
+                serviceDetails.getPreDestroyMethod().invoke(instanceToDestroy);
             } catch (IllegalAccessException | InvocationTargetException e) {
                 throw new PreDestroyExecutionException(e.getMessage(), e);
             }
         }
-
-        serviceDetails.setInstance(null);
     }
 }
