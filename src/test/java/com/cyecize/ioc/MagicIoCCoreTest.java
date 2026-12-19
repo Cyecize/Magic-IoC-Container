@@ -173,6 +173,28 @@ class MagicIoCCoreTest {
         }
     }
 
+    public record BeanLevel1(String val) {}
+    public record BeanLevel2(BeanLevel1 l1) {}
+    public record BeanLevel3(BeanLevel2 l2, BeanLevel1 l1) {}
+
+    @Service
+    public static class SiblingBeansConfig {
+        @Bean
+        public BeanLevel3 zLevel3(BeanLevel2 l2, BeanLevel1 l1) {
+            return new BeanLevel3(l2, l1);
+        }
+
+        @Bean
+        public BeanLevel2 mLevel2(BeanLevel1 l1) {
+            return new BeanLevel2(l1);
+        }
+
+        @Bean
+        public BeanLevel1 aLevel1() {
+            return new BeanLevel1("root");
+        }
+    }
+
     public static class ConcreteBean {
         private final String value;
 
@@ -362,5 +384,15 @@ class MagicIoCCoreTest {
         assertEquals(0, preDestroyCalls.get());
         container.close();
         assertEquals(1, preDestroyCalls.get());
+    }
+
+    @Test
+    void siblingBeansInSameConfigClassInstantiateTopologically() {
+        try (DependencyContainer container = runWithClasses(new MagicConfiguration(), SiblingBeansConfig.class)) {
+            BeanLevel3 l3 = container.getService(BeanLevel3.class);
+            assertNotNull(l3);
+            assertEquals("root", l3.l1().val());
+            assertSame(l3.l1(), l3.l2().l1());
+        }
     }
 }

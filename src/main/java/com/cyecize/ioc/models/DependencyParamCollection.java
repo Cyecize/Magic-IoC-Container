@@ -25,6 +25,10 @@ public class DependencyParamCollection extends DependencyParam {
         this.collectionType = dependencyType;
     }
 
+    public List<ServiceDetails> getCollectionServiceDetails() {
+        return this.collectionServiceDetails;
+    }
+
     public void setServiceDetails(List<ServiceDetails> serviceDetails) {
         this.collectionServiceDetails = serviceDetails != null ? serviceDetails : Collections.emptyList();
     }

@@ -60,6 +60,10 @@ public class DependencyParam {
         this.dependencyResolver = dependencyResolver;
     }
 
+    public ServiceDetails getServiceDetails() {
+        return this.serviceDetails;
+    }
+
     public void setServiceDetails(ServiceDetails serviceDetails) {
         this.serviceDetails = serviceDetails;
     }

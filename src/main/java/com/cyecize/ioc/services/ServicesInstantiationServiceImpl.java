@@ -1,7 +1,10 @@
 package com.cyecize.ioc.services;
 
 import com.cyecize.ioc.enums.ScopeType;
+import com.cyecize.ioc.exceptions.BeanInstantiationException;
 import com.cyecize.ioc.handlers.ServicePostProcessor;
+import com.cyecize.ioc.models.DependencyParam;
+import com.cyecize.ioc.models.DependencyParamCollection;
 import com.cyecize.ioc.models.EnqueuedServiceDetails;
 import com.cyecize.ioc.models.ServiceBeanDetails;
 import com.cyecize.ioc.models.ServiceDetails;
@@ -11,6 +14,8 @@ import com.cyecize.ioc.utils.ProxyUtils;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -118,18 +123,56 @@ public class ServicesInstantiationServiceImpl implements ServicesInstantiationSe
     }
 
     private void registerBeans(ServiceDetails serviceDetails, List<ServicePostProcessor> postProcessors) {
-        if (serviceDetails.getBeans() == null) {
+        if (serviceDetails.getBeans() == null || serviceDetails.getBeans().isEmpty()) {
             return;
         }
 
-        for (ServiceBeanDetails beanDetails : serviceDetails.getBeans()) {
-            if (beanDetails.getScopeProvider() != null) {
-                if (!beanDetails.hasProxyInstance()) {
-                    ProxyUtils.createBeanProxyInstance(beanDetails);
-                }
-                continue;
-            }
+        final Set<ServiceBeanDetails> siblingBeans = Collections.newSetFromMap(new IdentityHashMap<>());
+        siblingBeans.addAll(serviceDetails.getBeans());
+        final Set<ServiceBeanDetails> instantiated = Collections.newSetFromMap(new IdentityHashMap<>());
+        final Set<ServiceBeanDetails> visiting = Collections.newSetFromMap(new IdentityHashMap<>());
 
+        for (ServiceBeanDetails beanDetails : serviceDetails.getBeans()) {
+            this.instantiateBeanTopologically(beanDetails, siblingBeans, visiting, instantiated, postProcessors);
+        }
+    }
+
+    private void instantiateBeanTopologically(ServiceBeanDetails beanDetails,
+                                              Set<ServiceBeanDetails> siblingBeans,
+                                              Set<ServiceBeanDetails> visiting,
+                                              Set<ServiceBeanDetails> instantiated,
+                                              List<ServicePostProcessor> postProcessors) {
+        if (instantiated.contains(beanDetails)) {
+            return;
+        }
+        if (!visiting.add(beanDetails)) {
+            throw new BeanInstantiationException(String.format(
+                    "Circular @Bean dependency detected within '%s' involving method '%s'.",
+                    beanDetails.getRootService().getServiceType().getName(),
+                    beanDetails.getOriginMethod().getName()
+            ));
+        }
+
+        if (beanDetails.getResolvedBeanParams() != null) {
+            for (DependencyParam param : beanDetails.getResolvedBeanParams()) {
+                if (param instanceof DependencyParamCollection collectionParam) {
+                    for (ServiceDetails dep : collectionParam.getCollectionServiceDetails()) {
+                        if (dep instanceof ServiceBeanDetails sibling && siblingBeans.contains(sibling)) {
+                            this.instantiateBeanTopologically(sibling, siblingBeans, visiting, instantiated, postProcessors);
+                        }
+                    }
+                } else if (param.getServiceDetails() instanceof ServiceBeanDetails sibling
+                        && siblingBeans.contains(sibling)) {
+                    this.instantiateBeanTopologically(sibling, siblingBeans, visiting, instantiated, postProcessors);
+                }
+            }
+        }
+
+        if (beanDetails.getScopeProvider() != null) {
+            if (!beanDetails.hasProxyInstance()) {
+                ProxyUtils.createBeanProxyInstance(beanDetails);
+            }
+        } else {
             if (beanDetails.getActualInstance() == null) {
                 Object instance = ObjectInstantiationUtils.createNewInstance(beanDetails);
                 if (instance != null && !(instance instanceof ServicePostProcessor)) {
@@ -143,6 +186,9 @@ public class ServicesInstantiationServiceImpl implements ServicesInstantiationSe
                 ProxyUtils.createBeanProxyInstance(beanDetails);
             }
         }
+
+        visiting.remove(beanDetails);
+        instantiated.add(beanDetails);
     }
 
     private void registerResolvedDependencies(EnqueuedServiceDetails enqueuedServiceDetails) {
