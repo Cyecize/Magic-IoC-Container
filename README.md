@@ -2,6 +2,8 @@
 
 Lightweight, pure-Java 25 dependency injection & AOP container powering **[Javache & Summer 1.4](https://github.com/Cyecize/Java-Web-Server)**.
 
+> **Complete Architecture & Internals Handbook (Учебник):** Start with [docs/handbook/README.md](docs/handbook/README.md) for visual diagrams and full written explanations of every bootstrap phase, ByteBuddy+Objenesis proxies, `ScopeProvider`, AOP chains, and how Summer 1.4 builds `@Enable*` integrations on Magic-IoC 3.0.
+
 ## Maven Repository (`https://mvn.cyecize.fun`)
 
 - **v3.0 (Java 25 LTS):** `com.cyecize:ioc:3.0`
