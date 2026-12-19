@@ -5,7 +5,7 @@ import com.cyecize.ioc.models.ServiceDetails;
 import java.lang.annotation.Annotation;
 import java.util.Collection;
 
-public interface DependencyContainer {
+public interface DependencyContainer extends AutoCloseable {
 
     void reload(ServiceDetails serviceDetails);
 
@@ -36,4 +36,8 @@ public interface DependencyContainer {
     Collection<ServiceDetails> getServicesByAnnotation(Class<? extends Annotation> annotationType);
 
     Collection<ServiceDetails> getAllServices();
+
+    @Override
+    default void close() {
+    }
 }

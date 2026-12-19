@@ -4,64 +4,54 @@ import com.cyecize.ioc.models.ServiceDetails;
 
 import java.lang.annotation.Annotation;
 import java.util.Collection;
-import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class DependencyContainerCached extends DependencyContainerInternal {
 
-    private final Map<Class<?>, ServiceDetails> cachedServices;
+    private record ServiceKey(Class<?> serviceType, String normalizedInstanceName) {
+        static ServiceKey of(Class<?> type, String name) {
+            return new ServiceKey(type, name == null ? "" : name.toLowerCase(Locale.ROOT));
+        }
+    }
+
+    private final Map<ServiceKey, Optional<ServiceDetails>> cachedServices;
 
     private final Map<Class<?>, Collection<ServiceDetails>> cachedImplementations;
 
     private final Map<Class<? extends Annotation>, Collection<ServiceDetails>> cachedServicesByAnnotation;
 
     public DependencyContainerCached(Set<Class<?>> locatedClasses, List<ServiceDetails> serviceDetails) {
-        this.cachedServices = new HashMap<>();
-        this.cachedImplementations = new HashMap<>();
-        this.cachedServicesByAnnotation = new HashMap<>();
+        this.cachedServices = new ConcurrentHashMap<>();
+        this.cachedImplementations = new ConcurrentHashMap<>();
+        this.cachedServicesByAnnotation = new ConcurrentHashMap<>();
         this.init(locatedClasses, serviceDetails);
     }
 
     @Override
     public ServiceDetails getServiceDetails(Class<?> serviceType) {
-        if (this.cachedServices.containsKey(serviceType)) {
-            return this.cachedServices.get(serviceType);
-        }
+        return this.getServiceDetails(serviceType, null);
+    }
 
-        final ServiceDetails serviceDetails = super.getServiceDetails(serviceType);
-
-        if (serviceDetails != null) {
-            this.cachedServices.put(serviceType, serviceDetails);
-        }
-
-        return serviceDetails;
+    @Override
+    public ServiceDetails getServiceDetails(Class<?> serviceType, String instanceName) {
+        final ServiceKey key = ServiceKey.of(serviceType, instanceName);
+        return this.cachedServices
+                .computeIfAbsent(key, k -> Optional.ofNullable(super.getServiceDetails(serviceType, instanceName)))
+                .orElse(null);
     }
 
     @Override
     public Collection<ServiceDetails> getImplementations(Class<?> serviceType) {
-        if (this.cachedImplementations.containsKey(serviceType)) {
-            return this.cachedImplementations.get(serviceType);
-        }
-
-        final Collection<ServiceDetails> implementations = super.getImplementations(serviceType);
-
-        this.cachedImplementations.put(serviceType, implementations);
-
-        return implementations;
+        return this.cachedImplementations.computeIfAbsent(serviceType, super::getImplementations);
     }
 
     @Override
     public Collection<ServiceDetails> getServicesByAnnotation(Class<? extends Annotation> annotationType) {
-        if (this.cachedServicesByAnnotation.containsKey(annotationType)) {
-            return this.cachedServicesByAnnotation.get(annotationType);
-        }
-
-        final Collection<ServiceDetails> servicesByAnnotation = super.getServicesByAnnotation(annotationType);
-
-        this.cachedServicesByAnnotation.put(annotationType, servicesByAnnotation);
-
-        return servicesByAnnotation;
+        return this.cachedServicesByAnnotation.computeIfAbsent(annotationType, super::getServicesByAnnotation);
     }
 }

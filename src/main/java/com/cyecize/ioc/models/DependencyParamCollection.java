@@ -6,24 +6,33 @@ import com.cyecize.ioc.utils.GenericsUtils;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.ParameterizedType;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Collectors;
 
 public class DependencyParamCollection extends DependencyParam {
     private final Class<?> collectionType;
 
-    private List<ServiceDetails> serviceDetails;
+    private List<ServiceDetails> collectionServiceDetails = Collections.emptyList();
 
     public DependencyParamCollection(ParameterizedType parameterizedType,
                                      Class<?> dependencyType,
                                      String instanceName,
                                      Annotation[] annotations) {
-        super(GenericsUtils.getRawType(parameterizedType), instanceName, annotations);
+        super(parameterizedType != null ? GenericsUtils.getRawType(parameterizedType) : Object.class,
+                instanceName, annotations);
         this.collectionType = dependencyType;
     }
 
     public void setServiceDetails(List<ServiceDetails> serviceDetails) {
-        this.serviceDetails = serviceDetails;
+        this.collectionServiceDetails = serviceDetails != null ? serviceDetails : Collections.emptyList();
+    }
+
+    @Override
+    public void setServiceDetails(ServiceDetails serviceDetails) {
+        super.setServiceDetails(serviceDetails);
+        this.collectionServiceDetails = serviceDetails != null ? List.of(serviceDetails) : Collections.emptyList();
     }
 
     @Override
@@ -33,7 +42,10 @@ public class DependencyParamCollection extends DependencyParam {
         }
 
         final Collection<Object> collection = CollectionUtils.createInstanceOfCollection(this.collectionType);
-        collection.addAll(this.serviceDetails.stream().map(ServiceDetails::getInstance).collect(Collectors.toList()));
+        collection.addAll(this.collectionServiceDetails.stream()
+                .sorted(Comparator.comparingInt(ServiceDetails::getOrder))
+                .map(ServiceDetails::getInstance)
+                .collect(Collectors.toList()));
 
         return collection;
     }

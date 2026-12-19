@@ -2,104 +2,70 @@ package com.cyecize.ioc.models;
 
 import com.cyecize.ioc.annotations.Autowired;
 import com.cyecize.ioc.enums.ScopeType;
+import com.cyecize.ioc.handlers.ScopeProvider;
 import com.cyecize.ioc.utils.ObjectInstantiationUtils;
+import com.cyecize.ioc.utils.ProxyUtils;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /**
- * Simple POJO class that holds information about a given class.
- * <p>
- * This is needed since that way we have the data scanned only once and we
- * will improve performance at runtime since the data in only collected once
- * at startup.
+ * Metadata and instance holder for a managed service or bean.
  */
 public class ServiceDetails {
 
     private static final String PROXY_ALREADY_CREATED_MSG = "Proxy instance already created.";
 
-    /**
-     * The type of the service.
-     */
     private Class<?> serviceType;
 
-    /**
-     * The annotation used to map the service (@Service or a custom one).
-     */
     private Annotation annotation;
 
-    /**
-     * The constructor that will be used to create an instance of the service.
-     */
     private Constructor<?> targetConstructor;
 
-    /**
-     * The name of the instance or null if no name has been given.
-     */
     private String instanceName;
 
-    /**
-     * Service instance.
-     */
-    private Object instance;
+    private volatile Object instance;
 
-    /**
-     * Flag used for PROTOTYPE scoped service to ensure instance is not left unused.
-     */
-    protected boolean instanceRequested;
+    protected final AtomicBoolean instanceRequested = new AtomicBoolean(false);
 
-    /**
-     * Proxy instance that will be injected into services instead of actual instance.
-     */
-    private Object proxyInstance;
+    private volatile Object proxyInstance;
 
-    /**
-     * Reference to the post construct method if any.
-     */
     private Method postConstructMethod;
 
-    /**
-     * Reference to the pre destroy method if any.
-     */
     private Method preDestroyMethod;
 
-    /**
-     * Holds information for service's scope.
-     */
     private ScopeType scopeType;
 
-    /**
-     * The reference to all @Bean (or a custom one) annotated methods.
-     */
-    private Collection<ServiceBeanDetails> beans;
+    private volatile ScopeProvider scopeProvider;
 
-    /**
-     * Array of fields within the service that are annotated with @{@link Autowired}
-     */
-    private Field[] autowireAnnotatedFields;
+    private Collection<ServiceBeanDetails> beans = new ArrayList<>();
 
-    /**
-     * Collection with details about resolved dependencies from the target constructor.
-     */
-    private LinkedList<DependencyParam> resolvedConstructorParams;
+    private Field[] autowireAnnotatedFields = new Field[0];
 
-    /**
-     * Collection with details about resolved {@link Autowired} field dependencies.
-     */
-    private LinkedList<DependencyParam> resolvedFields;
+    private LinkedList<DependencyParam> resolvedConstructorParams = new LinkedList<>();
+
+    private LinkedList<DependencyParam> resolvedFields = new LinkedList<>();
 
     private final Map<Method, List<MethodAspectHandlerDto>> methodAspectHandlers = new HashMap<>();
 
-    protected ServiceDetails() {
+    private boolean primary;
 
+    private int order = Integer.MAX_VALUE;
+
+    private Supplier<Object> instanceFactory;
+
+    protected ServiceDetails() {
     }
 
     public ServiceDetails(Class<?> serviceType,
@@ -116,19 +82,19 @@ public class ServiceDetails {
         this.setPostConstructMethod(postConstructMethod);
         this.setPreDestroyMethod(preDestroyMethod);
         this.setScopeType(scopeType);
-        this.setAutowireAnnotatedFields(autowireAnnotatedFields);
+        this.setAutowireAnnotatedFields(autowireAnnotatedFields != null ? autowireAnnotatedFields : new Field[0]);
     }
 
     public Class<?> getServiceType() {
         return this.serviceType;
     }
 
-    void setServiceType(Class<?> serviceType) {
+    protected void setServiceType(Class<?> serviceType) {
         this.serviceType = serviceType;
     }
 
     public Annotation getAnnotation() {
-        return annotation;
+        return this.annotation;
     }
 
     public void setAnnotation(Annotation annotation) {
@@ -157,24 +123,40 @@ public class ServiceDetails {
 
     /**
      * Resolves the backing target instance for proxy invocations.
-     * In v3.0 this hook also supports pluggable ScopeProviders (e.g. request/session scopes).
+     * Delegates to a registered {@link ScopeProvider} if present; otherwise returns {@link #instance}.
      */
     public Object resolveTargetInstance() {
+        final ScopeProvider provider = this.scopeProvider;
+        if (provider != null) {
+            return provider.get(this, () -> ObjectInstantiationUtils.createNewInstance(this));
+        }
         return this.instance;
     }
 
     public Object getInstance() {
+        if (this.scopeProvider != null) {
+            if (this.proxyInstance != null) {
+                return this.proxyInstance;
+            }
+            return this.resolveTargetInstance();
+        }
+
         if (this.getScopeType() == ScopeType.PROTOTYPE) {
             if (this.instance == null) {
                 return null;
             }
 
-            if (!this.instanceRequested) {
-                this.instanceRequested = true;
-                return this.instance;
+            final Object target;
+            if (this.instanceRequested.compareAndSet(false, true)) {
+                target = this.instance;
+            } else {
+                target = ObjectInstantiationUtils.createNewInstance(this);
             }
 
-            return ObjectInstantiationUtils.createNewInstance(this);
+            if (!this.methodAspectHandlers.isEmpty()) {
+                return createAspectWrappedPrototype(target);
+            }
+            return target;
         }
 
         if (this.proxyInstance != null) {
@@ -182,6 +164,15 @@ public class ServiceDetails {
         }
 
         return this.instance;
+    }
+
+    private Object createAspectWrappedPrototype(Object targetInstance) {
+        final ServiceDetails wrapper = new ServiceDetails();
+        wrapper.setServiceType(this.serviceType);
+        wrapper.setInstance(targetInstance);
+        wrapper.setMethodAspectHandlers(this.methodAspectHandlers);
+        ProxyUtils.createProxyInstance(wrapper);
+        return wrapper.getProxyInstance();
     }
 
     public void setInstance(Object instance) {
@@ -228,12 +219,20 @@ public class ServiceDetails {
         this.scopeType = scopeType;
     }
 
+    public ScopeProvider getScopeProvider() {
+        return this.scopeProvider;
+    }
+
+    public void setScopeProvider(ScopeProvider scopeProvider) {
+        this.scopeProvider = scopeProvider;
+    }
+
     public Collection<ServiceBeanDetails> getBeans() {
         return this.beans;
     }
 
     public void setBeans(Collection<ServiceBeanDetails> beans) {
-        this.beans = beans;
+        this.beans = beans != null ? beans : new ArrayList<>();
     }
 
     public Field[] getAutowireAnnotatedFields() {
@@ -241,7 +240,7 @@ public class ServiceDetails {
     }
 
     public void setAutowireAnnotatedFields(Field[] autowireAnnotatedFields) {
-        this.autowireAnnotatedFields = autowireAnnotatedFields;
+        this.autowireAnnotatedFields = autowireAnnotatedFields != null ? autowireAnnotatedFields : new Field[0];
     }
 
     public LinkedList<DependencyParam> getResolvedConstructorParams() {
@@ -249,7 +248,7 @@ public class ServiceDetails {
     }
 
     public void setResolvedConstructorParams(LinkedList<DependencyParam> resolvedConstructorParams) {
-        this.resolvedConstructorParams = resolvedConstructorParams;
+        this.resolvedConstructorParams = resolvedConstructorParams != null ? resolvedConstructorParams : new LinkedList<>();
     }
 
     public LinkedList<DependencyParam> getResolvedFields() {
@@ -257,7 +256,7 @@ public class ServiceDetails {
     }
 
     public void setResolvedFields(LinkedList<DependencyParam> resolvedFields) {
-        this.resolvedFields = resolvedFields;
+        this.resolvedFields = resolvedFields != null ? resolvedFields : new LinkedList<>();
     }
 
     public Map<Method, List<MethodAspectHandlerDto>> getMethodAspectHandlers() {
@@ -268,32 +267,49 @@ public class ServiceDetails {
         this.methodAspectHandlers.putAll(methodAspectHandlers);
     }
 
-    /**
-     * We are using the serviceType hashcode in order to make this class unique
-     * when using in in sets.
-     *
-     * @return hashcode.
-     */
+    public boolean isPrimary() {
+        return this.primary;
+    }
+
+    public void setPrimary(boolean primary) {
+        this.primary = primary;
+    }
+
+    public int getOrder() {
+        return this.order;
+    }
+
+    public void setOrder(int order) {
+        this.order = order;
+    }
+
+    public Supplier<Object> getInstanceFactory() {
+        return this.instanceFactory;
+    }
+
+    public void setInstanceFactory(Supplier<Object> instanceFactory) {
+        this.instanceFactory = instanceFactory;
+    }
+
     @Override
     public int hashCode() {
         if (this.serviceType == null) {
             return super.hashCode();
         }
-
-        return this.serviceType.hashCode();
+        return Objects.hash(this.serviceType, this.instanceName);
     }
 
     @Override
     public boolean equals(Object other) {
-        if (!(other instanceof ServiceDetails)) {
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof ServiceDetails otherService)) {
             return false;
         }
-
         if (this.serviceType == null) {
-            return super.equals(other);
+            return false;
         }
-
-        final ServiceDetails otherService = (ServiceDetails) other;
         return Objects.equals(otherService.getInstanceName(), this.getInstanceName())
                 && Objects.equals(otherService.getAnnotation(), this.getAnnotation())
                 && Objects.equals(otherService.getServiceType(), this.getServiceType())
@@ -305,7 +321,6 @@ public class ServiceDetails {
         if (this.serviceType == null) {
             return super.toString();
         }
-
         return this.serviceType.getName();
     }
 }

@@ -11,12 +11,15 @@ import com.cyecize.ioc.models.DependencyParamCollection;
 import com.cyecize.ioc.models.EnqueuedServiceDetails;
 import com.cyecize.ioc.models.MethodAspectHandlerDto;
 import com.cyecize.ioc.models.ResolvedServiceDto;
+import com.cyecize.ioc.models.ServiceBeanDetails;
 import com.cyecize.ioc.models.ServiceDetails;
 import com.cyecize.ioc.utils.AliasFinder;
 import com.cyecize.ioc.utils.DependencyParamUtils;
 
+import java.lang.reflect.Parameter;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Set;
@@ -29,50 +32,32 @@ public class DependencyResolveServiceImpl implements DependencyResolveService {
         this.configuration = configuration;
     }
 
-    /**
-     * Recursively iterate all services and resolve their dependencies by
-     * creating {@link DependencyParam} which is directly linked by the {@link ServiceDetails} of a given dependency.
-     * This will ensure that whenever the dependency is instantiated, the dependant service will instantly have access
-     * to the instance.
-     *
-     * @param serviceDetails -
-     * @return services sorted by their dependencies
-     * @throws ServiceInstantiationException - if dependency is missing
-     * @throws CircularDependencyException   - if resolution is impossible due to circular dependency
-     */
     @Override
     public List<EnqueuedServiceDetails> resolveDependencies(Collection<ServiceDetails> serviceDetails) {
         final List<EnqueuedServiceDetails> resolvedDependencies = new ArrayList<>();
+        final Set<ServiceDetails> visited = new HashSet<>();
 
         final List<ServiceDetails> allAvailableServices = new ArrayList<>(serviceDetails);
         allAvailableServices.addAll(this.configuration.getProvidedServices());
 
         for (ServiceDetails service : allAvailableServices) {
-            this.resolveDependency(service, resolvedDependencies, allAvailableServices, new LinkedList<>());
+            this.resolveDependency(service, resolvedDependencies, visited, allAvailableServices, new LinkedList<>());
         }
 
         return resolvedDependencies;
     }
 
-    /**
-     * Checks aspects, constructor and field parameters for a given service and if there are any,
-     * recursively traverses them so that a dependency order is achieved.
-     * Every {@link DependencyParam} will be linked with a compatible {@link ServiceDetails}.
-     * Also, checks for circular is missing dependencies.
-     *
-     * @param service              -
-     * @param resolvedDependencies -
-     * @param serviceTrace         -
-     */
     private void resolveDependency(ServiceDetails service,
                                    List<EnqueuedServiceDetails> resolvedDependencies,
+                                   Set<ServiceDetails> visited,
                                    List<ServiceDetails> allAvailableServices,
                                    LinkedList<ServiceDetails> serviceTrace) {
         this.checkForCyclicDependency(service, serviceTrace);
-        final EnqueuedServiceDetails enqueuedServiceDetails = new EnqueuedServiceDetails(service);
-        if (resolvedDependencies.contains(enqueuedServiceDetails)) {
+        if (visited.contains(service)) {
             return;
         }
+
+        final EnqueuedServiceDetails enqueuedServiceDetails = new EnqueuedServiceDetails(service);
 
         serviceTrace.addFirst(service);
         final Set<MethodAspectHandlerDto> aspects = service.getMethodAspectHandlers()
@@ -81,13 +66,12 @@ public class DependencyResolveServiceImpl implements DependencyResolveService {
                 .collect(Collectors.toSet());
 
         for (MethodAspectHandlerDto aspect : aspects) {
-            this.resolveDependency(aspect.getServiceDetails(), resolvedDependencies, allAvailableServices, serviceTrace);
+            this.resolveDependency(aspect.getServiceDetails(), resolvedDependencies, visited, allAvailableServices, serviceTrace);
         }
 
-        final List<DependencyParam> dependencyParams = new ArrayList<>() {{
-            addAll(enqueuedServiceDetails.getConstructorParams());
-            addAll(enqueuedServiceDetails.getFieldDependencies());
-        }};
+        final List<DependencyParam> dependencyParams = new ArrayList<>();
+        dependencyParams.addAll(enqueuedServiceDetails.getConstructorParams());
+        dependencyParams.addAll(enqueuedServiceDetails.getFieldDependencies());
 
         for (DependencyParam dependencyParam : dependencyParams) {
             final List<ServiceDetails> servicesToResolve;
@@ -100,22 +84,47 @@ public class DependencyResolveServiceImpl implements DependencyResolveService {
             }
 
             for (ServiceDetails serviceToResolve : servicesToResolve) {
-                this.resolveDependency(serviceToResolve, resolvedDependencies, allAvailableServices, serviceTrace);
+                this.resolveDependency(serviceToResolve, resolvedDependencies, visited, allAvailableServices, serviceTrace);
+            }
+        }
+
+        // Also resolve parameters on any @Bean methods declared by this service
+        if (service.getBeans() != null) {
+            for (ServiceBeanDetails bean : service.getBeans()) {
+                final LinkedList<DependencyParam> beanParams = new LinkedList<>();
+                for (Parameter p : bean.getOriginMethod().getParameters()) {
+                    final DependencyParam dp = EnqueuedServiceDetails.createDependencyParam(
+                            p.getType(),
+                            EnqueuedServiceDetails.getInstanceName(p.getDeclaredAnnotations()),
+                            p.getDeclaredAnnotations(),
+                            p.getParameterizedType()
+                    );
+                    beanParams.add(dp);
+                    final List<ServiceDetails> depServices;
+                    try {
+                        depServices = this.resolveParameter(dp, allAvailableServices);
+                    } catch (Exception ex) {
+                        throw new ServiceInstantiationException(String.format(
+                                "Error while resolving @Bean method '%s.%s' dependencies.",
+                                service.getServiceType().getName(),
+                                bean.getOriginMethod().getName()
+                        ), ex);
+                    }
+                    for (ServiceDetails depService : depServices) {
+                        if (!depService.equals(service)) {
+                            this.resolveDependency(depService, resolvedDependencies, visited, allAvailableServices, serviceTrace);
+                        }
+                    }
+                }
+                bean.setResolvedBeanParams(beanParams);
             }
         }
 
         serviceTrace.removeFirst();
+        visited.add(service);
         resolvedDependencies.add(enqueuedServiceDetails);
     }
 
-    /**
-     * Attempts to resolve dependency parameter by named instance, compatible class or dependency resolver.
-     *
-     * @param dependencyParam      -
-     * @param allAvailableServices -
-     * @return list of services that the given param relies on
-     * @throws ServiceInstantiationException - if none of the options found a match and the parameter is not {@link Nullable}
-     */
     private List<ServiceDetails> resolveParameter(DependencyParam dependencyParam,
                                                   List<ServiceDetails> allAvailableServices) {
         final Class<?> dependencyType = dependencyParam.getDependencyType();
@@ -143,14 +152,23 @@ public class DependencyResolveServiceImpl implements DependencyResolveService {
                         dependencyParam.getInstanceName()
                 ));
             }
+            // @Nullable with explicit missing @Qualifier -> intentionally null / empty collection (do not fall through!)
+            return List.of();
         }
 
         final List<ServiceDetails> resolvedServices;
-        if (dependencyParam instanceof DependencyParamCollection) {
-            resolvedServices = this.loadCompatibleServiceDetails(
-                    (DependencyParamCollection) dependencyParam,
-                    allAvailableServices
-            );
+        if (dependencyParam instanceof DependencyParamCollection collectionParam) {
+            resolvedServices = this.loadCompatibleServiceDetails(collectionParam, allAvailableServices);
+            if (!resolvedServices.isEmpty()) {
+                return resolvedServices;
+            }
+            // Allow custom DependencyResolver for collection types; otherwise inject empty collection cleanly!
+            final DependencyResolver resolver = this.getDependencyResolver(dependencyParam);
+            if (resolver != null) {
+                dependencyParam.setInstance(resolver.resolve(dependencyParam));
+                dependencyParam.setDependencyResolver(resolver);
+            }
+            return List.of();
         } else {
             resolvedServices = this.loadCompatibleServiceDetails(dependencyParam, allAvailableServices);
         }
@@ -161,7 +179,6 @@ public class DependencyResolveServiceImpl implements DependencyResolveService {
 
         final DependencyResolver dependencyResolver = this.getDependencyResolver(dependencyParam);
         if (dependencyResolver != null) {
-            //TODO: do not set instance, add support for proxy and singleton dependency resolvers
             dependencyParam.setInstance(dependencyResolver.resolve(dependencyParam));
             dependencyParam.setDependencyResolver(dependencyResolver);
             return List.of();
@@ -186,10 +203,18 @@ public class DependencyResolveServiceImpl implements DependencyResolveService {
         );
 
         if (compatibleServices.size() > 1) {
+            final List<ResolvedServiceDto> primaries = compatibleServices.stream()
+                    .filter(dto -> dto.getActualService().isPrimary())
+                    .collect(Collectors.toList());
+            if (primaries.size() == 1) {
+                dependencyParam.setServiceDetails(primaries.get(0).getActualService());
+                return List.of(primaries.get(0).getProducerService());
+            }
+
             throw new ServiceInstantiationException(String.format(
                     "Could not create instance of '%s'. "
-                            + "There are more than one compatible services: (%s)."
-                            + "Please consider using '%s' annotation.",
+                            + "There are more than one compatible services: (%s). "
+                            + "Please consider using '%s' or @Primary annotation.",
                     dependencyParam.getDependencyType(),
                     compatibleServices.stream().map(ResolvedServiceDto::getActualService).collect(Collectors.toList()),
                     Qualifier.class.getName()
@@ -201,8 +226,7 @@ public class DependencyResolveServiceImpl implements DependencyResolveService {
         }
 
         dependencyParam.setServiceDetails(compatibleServices.get(0).getActualService());
-
-        return compatibleServices.stream().map(ResolvedServiceDto::getProducerService).collect(Collectors.toList());
+        return List.of(compatibleServices.get(0).getProducerService());
     }
 
     private List<ServiceDetails> loadCompatibleServiceDetails(DependencyParamCollection dependencyParam,
@@ -216,7 +240,10 @@ public class DependencyResolveServiceImpl implements DependencyResolveService {
                 .collect(Collectors.toList())
         );
 
-        return compatibleServices.stream().map(ResolvedServiceDto::getProducerService).collect(Collectors.toList());
+        return compatibleServices.stream()
+                .map(ResolvedServiceDto::getProducerService)
+                .distinct()
+                .collect(Collectors.toList());
     }
 
     private DependencyResolver getDependencyResolver(DependencyParam dependencyParam) {
@@ -226,11 +253,7 @@ public class DependencyResolveServiceImpl implements DependencyResolveService {
     }
 
     private void checkForCyclicDependency(ServiceDetails service, LinkedList<ServiceDetails> serviceTrace) {
-        if (serviceTrace.isEmpty()) {
-            return;
-        }
-
-        if (!serviceTrace.contains(service)) {
+        if (serviceTrace.isEmpty() || !serviceTrace.contains(service)) {
             return;
         }
 
@@ -246,7 +269,6 @@ public class DependencyResolveServiceImpl implements DependencyResolveService {
             if (service.equals(trace)) {
                 break;
             }
-
             sb.append(String.format("\n%s     %s %s", arrowDown, arrowUp, trace.getServiceType()));
         }
 

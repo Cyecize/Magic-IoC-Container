@@ -14,26 +14,16 @@ import java.util.Collection;
 import java.util.LinkedList;
 
 /**
- * Simple POJO class that keeps information about a service, its
- * required dependencies and the ones that are already resolved.
+ * Holds a service and its unresolved/resolved constructor, field, or bean method dependencies.
  */
 public class EnqueuedServiceDetails {
 
-    /**
-     * Reference to the target service.
-     */
     private final ServiceDetails serviceDetails;
 
-    /**
-     * List of dependencies that the target constructor of the service requires.
-     */
     private final LinkedList<DependencyParam> constructorParams;
 
     private Object[] constructorInstances;
 
-    /**
-     * List of dependencies that are required from {@link Autowired} annotated fields.
-     */
     private final LinkedList<DependencyParam> fieldDependencies;
 
     private Object[] fieldInstances;
@@ -79,10 +69,13 @@ public class EnqueuedServiceDetails {
     }
 
     private void fillConstructorParams() {
+        if (this.serviceDetails.getTargetConstructor() == null) {
+            return;
+        }
         for (Parameter parameter : this.serviceDetails.getTargetConstructor().getParameters()) {
-            this.constructorParams.add(this.createDependencyParam(
+            this.constructorParams.add(createDependencyParam(
                     parameter.getType(),
-                    this.getInstanceName(parameter.getDeclaredAnnotations()),
+                    getInstanceName(parameter.getDeclaredAnnotations()),
                     parameter.getDeclaredAnnotations(),
                     parameter.getParameterizedType()
             ));
@@ -90,32 +83,35 @@ public class EnqueuedServiceDetails {
     }
 
     private void fillFieldDependencyTypes() {
+        if (this.serviceDetails.getAutowireAnnotatedFields() == null) {
+            return;
+        }
         for (Field autowireAnnotatedField : this.serviceDetails.getAutowireAnnotatedFields()) {
-            this.fieldDependencies.add(this.createDependencyParam(
+            this.fieldDependencies.add(createDependencyParam(
                     autowireAnnotatedField.getType(),
-                    this.getInstanceName(autowireAnnotatedField.getDeclaredAnnotations()),
+                    getInstanceName(autowireAnnotatedField.getDeclaredAnnotations()),
                     autowireAnnotatedField.getDeclaredAnnotations(),
                     autowireAnnotatedField.getGenericType()
             ));
         }
     }
 
-    private DependencyParam createDependencyParam(Class<?> type,
-                                                  String instanceName,
-                                                  Annotation[] annotations,
-                                                  Type parameterizedType) {
-        if (Collection.class.isAssignableFrom(type)) {
-            return new DependencyParamCollection((ParameterizedType) parameterizedType, type, instanceName, annotations);
+    public static DependencyParam createDependencyParam(Class<?> type,
+                                                        String instanceName,
+                                                        Annotation[] annotations,
+                                                        Type parameterizedType) {
+        if (Collection.class.isAssignableFrom(type) && parameterizedType instanceof ParameterizedType pt) {
+            return new DependencyParamCollection(pt, type, instanceName, annotations);
         }
-
         return new DependencyParam(type, instanceName, annotations);
     }
 
-    private String getInstanceName(Annotation[] annotations) {
+    public static String getInstanceName(Annotation[] annotations) {
         final Annotation annotation = AliasFinder.getAnnotation(annotations, Qualifier.class);
 
         if (annotation != null) {
-            return AnnotationUtils.getAnnotationValue(annotation).toString();
+            final Object val = AnnotationUtils.getAnnotationValue(annotation);
+            return val != null ? val.toString() : null;
         }
 
         return null;
@@ -128,11 +124,11 @@ public class EnqueuedServiceDetails {
 
     @Override
     public boolean equals(Object other) {
-        if (!(other instanceof EnqueuedServiceDetails)) {
+        if (!(other instanceof EnqueuedServiceDetails otherEnqueued)) {
             return false;
         }
 
-        return this.serviceDetails.equals(((EnqueuedServiceDetails) other).getServiceDetails());
+        return this.serviceDetails.equals(otherEnqueued.getServiceDetails());
     }
 
     @Override

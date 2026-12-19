@@ -11,17 +11,22 @@ import java.util.List;
 
 public final class DependencyParamUtils {
     public static boolean isServiceCompatible(ServiceDetails serviceDetails, Class<?> requiredType, String instanceName) {
-        //service type is assignable from (concrete instance or proxy)
-        // and (instanceName if not null equals service's instance name)
+        final boolean isTypeAssignable = requiredType.isAssignableFrom(serviceDetails.getServiceType());
 
-        final boolean isRequiredTypeAssignable = requiredType.isAssignableFrom(serviceDetails.getServiceType());
-        final boolean isRequiredTypeAssignable2 = serviceDetails.getInstance() != null &&
-                requiredType.isAssignableFrom(serviceDetails.getInstance().getClass());
+        // Inspect actualInstance / proxyInstance directly — NEVER call getInstance() here,
+        // which would instantiate and discard PROTOTYPE beans on every lookup!
+        final Object actualInstance = serviceDetails.getActualInstance();
+        final boolean isActualAssignable = actualInstance != null
+                && requiredType.isAssignableFrom(actualInstance.getClass());
 
-        final boolean instanceNameMatches = instanceName == null ||
-                instanceName.equalsIgnoreCase(serviceDetails.getInstanceName());
+        final Object proxyInstance = serviceDetails.getProxyInstance();
+        final boolean isProxyAssignable = proxyInstance != null
+                && requiredType.isAssignableFrom(proxyInstance.getClass());
 
-        return (isRequiredTypeAssignable || isRequiredTypeAssignable2) && instanceNameMatches;
+        final boolean instanceNameMatches = instanceName == null
+                || instanceName.equalsIgnoreCase(serviceDetails.getInstanceName());
+
+        return (isTypeAssignable || isActualAssignable || isProxyAssignable) && instanceNameMatches;
     }
 
     public static List<ResolvedServiceDto> findAllCompatibleServices(DependencyParam dependencyParam,
@@ -33,9 +38,11 @@ public final class DependencyParamUtils {
                 resolvedServices.add(new ResolvedServiceDto(service, service));
             }
 
-            for (ServiceBeanDetails bean : service.getBeans()) {
-                if (dependencyParam.isCompatible(bean)) {
-                    resolvedServices.add(new ResolvedServiceDto(service, bean));
+            if (service.getBeans() != null) {
+                for (ServiceBeanDetails bean : service.getBeans()) {
+                    if (dependencyParam.isCompatible(bean)) {
+                        resolvedServices.add(new ResolvedServiceDto(service, bean));
+                    }
                 }
             }
         }
@@ -47,15 +54,17 @@ public final class DependencyParamUtils {
                                                              String nameOfInstance,
                                                              Collection<ServiceDetails> serviceDetails) {
         for (ServiceDetails service : serviceDetails) {
-            if (nameOfInstance.equalsIgnoreCase(service.getInstanceName()) &&
-                    cls.isAssignableFrom(service.getServiceType())) {
+            if (nameOfInstance.equalsIgnoreCase(service.getInstanceName())
+                    && cls.isAssignableFrom(service.getServiceType())) {
                 return new ResolvedServiceDto(service, service);
             }
 
-            for (ServiceBeanDetails bean : service.getBeans()) {
-                if (nameOfInstance.equalsIgnoreCase(bean.getInstanceName()) &&
-                        cls.isAssignableFrom(bean.getServiceType())) {
-                    return new ResolvedServiceDto(service, bean);
+            if (service.getBeans() != null) {
+                for (ServiceBeanDetails bean : service.getBeans()) {
+                    if (nameOfInstance.equalsIgnoreCase(bean.getInstanceName())
+                            && cls.isAssignableFrom(bean.getServiceType())) {
+                        return new ResolvedServiceDto(service, bean);
+                    }
                 }
             }
         }

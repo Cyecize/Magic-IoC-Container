@@ -1,28 +1,25 @@
 package com.cyecize.ioc.models;
 
 import com.cyecize.ioc.enums.ScopeType;
+import com.cyecize.ioc.handlers.ScopeProvider;
 import com.cyecize.ioc.utils.ObjectInstantiationUtils;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.LinkedList;
+import java.util.Objects;
 
 /**
- * Descendant of @ServiceDetails that is made to contain additional bean details.
- * <p>
- * In this case some of the fields in the ServiceDetails will be left null.
+ * Descendant of {@link ServiceDetails} representing a {@code @Bean}-annotated factory method.
  */
 public class ServiceBeanDetails extends ServiceDetails {
 
-    /**
-     * Reference to the method that returns instance of this type of bean.
-     */
     private final Method originMethod;
 
-    /**
-     * The service from which this bean was created.
-     */
     private final ServiceDetails rootService;
+
+    private LinkedList<DependencyParam> resolvedBeanParams = new LinkedList<>();
 
     public ServiceBeanDetails(Class<?> beanType, Method originMethod,
                               ServiceDetails rootService, Annotation annotation,
@@ -45,15 +42,38 @@ public class ServiceBeanDetails extends ServiceDetails {
         return this.rootService;
     }
 
+    public LinkedList<DependencyParam> getResolvedBeanParams() {
+        return this.resolvedBeanParams;
+    }
+
+    public void setResolvedBeanParams(LinkedList<DependencyParam> resolvedBeanParams) {
+        this.resolvedBeanParams = resolvedBeanParams != null ? resolvedBeanParams : new LinkedList<>();
+    }
+
+    @Override
+    public Object resolveTargetInstance() {
+        final ScopeProvider provider = super.getScopeProvider();
+        if (provider != null) {
+            return provider.get(this, () -> ObjectInstantiationUtils.createNewInstance(this));
+        }
+        return super.getActualInstance();
+    }
+
     @Override
     public Object getInstance() {
+        if (super.getScopeProvider() != null) {
+            if (super.getProxyInstance() != null) {
+                return super.getProxyInstance();
+            }
+            return this.resolveTargetInstance();
+        }
+
         if (super.getScopeType() == ScopeType.PROTOTYPE) {
             if (super.getActualInstance() == null) {
                 return null;
             }
 
-            if (!super.instanceRequested) {
-                super.instanceRequested = true;
+            if (super.instanceRequested.compareAndSet(false, true)) {
                 return super.getActualInstance();
             }
 
@@ -61,5 +81,23 @@ public class ServiceBeanDetails extends ServiceDetails {
         }
 
         return super.getInstance();
+    }
+
+    @Override
+    public int hashCode() {
+        return Objects.hash(super.getServiceType(), this.originMethod, super.getInstanceName());
+    }
+
+    @Override
+    public boolean equals(Object other) {
+        if (this == other) {
+            return true;
+        }
+        if (!(other instanceof ServiceBeanDetails otherBean)) {
+            return false;
+        }
+        return Objects.equals(this.originMethod, otherBean.originMethod)
+                && Objects.equals(this.rootService, otherBean.rootService)
+                && super.equals(otherBean);
     }
 }

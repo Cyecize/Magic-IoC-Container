@@ -12,50 +12,41 @@ import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
 
 /**
- * ClassLocator implementation for jar files.
- * <p>
- * Creates a JarFile object from the jar file from which the application is
- * executed and filters those entries have are class files.
+ * ClassLocator implementation for JAR files (try-with-resources, Multi-Release & JPMS safe).
  */
 public class ClassLocatorForJarFile implements ClassLocator {
 
-    public ClassLocatorForJarFile() {
-
-    }
-
-    /**
-     * Creates JarFile from the given directory.
-     * <p>
-     * Iterates all entries and checks if the entry name ends with ".class".
-     * If that is the case, adds the class to a set of located classes.
-     *
-     * @param directory the given directory to the jar file.
-     * @return a set of located classes.
-     */
     @Override
     public Set<Class<?>> locateClasses(String directory) throws ClassLocationException {
         final Set<Class<?>> locatedClasses = new HashSet<>();
+        final ClassLoader classLoader = Thread.currentThread().getContextClassLoader();
 
-        try {
-            JarFile jarFile = new JarFile(new File(directory));
-
-            Enumeration<JarEntry> entries = jarFile.entries();
+        try (JarFile jarFile = new JarFile(new File(directory))) {
+            final Enumeration<JarEntry> entries = jarFile.entries();
 
             while (entries.hasMoreElements()) {
-                JarEntry jarEntry = entries.nextElement();
+                final JarEntry jarEntry = entries.nextElement();
+                final String entryName = jarEntry.getName();
 
-                if (!jarEntry.getName().endsWith(Constants.JAVA_BINARY_EXTENSION)) {
+                if (!entryName.endsWith(Constants.JAVA_BINARY_EXTENSION)
+                        || entryName.startsWith("META-INF/")
+                        || entryName.endsWith("module-info.class")
+                        || entryName.endsWith("package-info.class")) {
                     continue;
                 }
 
-                final String className = jarEntry.getName().replace(Constants.JAVA_BINARY_EXTENSION, "")
-                        .replaceAll("\\\\", ".")
-                        .replaceAll("/", ".");
+                final String className = entryName
+                        .substring(0, entryName.length() - Constants.JAVA_BINARY_EXTENSION.length())
+                        .replace('\\', '.')
+                        .replace('/', '.');
 
-                locatedClasses.add(Class.forName(className, true, Thread.currentThread().getContextClassLoader()));
+                try {
+                    locatedClasses.add(Class.forName(className, false, classLoader));
+                } catch (ClassNotFoundException | LinkageError ignored) {
+                    // Skip classes with missing optional compile-only dependencies
+                }
             }
-
-        } catch (IOException | ClassNotFoundException e) {
+        } catch (IOException e) {
             throw new ClassLocationException(e.getMessage(), e);
         }
 

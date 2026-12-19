@@ -1,68 +1,97 @@
 package com.cyecize.ioc.utils;
 
+import java.lang.reflect.GenericArrayType;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
+import java.lang.reflect.TypeVariable;
 import java.lang.reflect.WildcardType;
-import java.util.Arrays;
-import java.util.Optional;
 
 public class GenericsUtils {
 
     /**
-     * Gets the generic type arguments of a given class.
-     * EG.
-     * class Abc implements Handler<String> {}
-     * If we call getGenericTypeArguments(Abc.class, Handler.class) we will get String as a result.
-     *
-     * @param cls          - class to be looked up.
-     * @param genericClass - generic class or interface from which we need to extract the types.
-     * @return -
+     * Finds the generic type arguments of a given class implementing/extending {@code genericClass},
+     * traversing superclasses and super-interfaces safely.
      */
     public static Type[] getGenericTypeArguments(Class<?> cls, Class<?> genericClass) {
-        final Optional<ParameterizedType> genericClsType = Arrays.stream(cls.getGenericInterfaces())
-                .filter(type -> type instanceof ParameterizedType)
-                .filter(type -> ((ParameterizedType) type).getRawType() == genericClass)
-                .map(type -> (ParameterizedType) type)
-                .findFirst();
-
-        if (genericClsType.isPresent()) {
-            return genericClsType.get().getActualTypeArguments();
+        if (cls == null || cls == Object.class) {
+            return null;
         }
 
-        if (cls.getGenericSuperclass() != Object.class) {
-            return getGenericTypeArguments((Class<?>) cls.getGenericSuperclass(), genericClass);
+        for (Type genericInterface : cls.getGenericInterfaces()) {
+            if (genericInterface instanceof ParameterizedType pt) {
+                if (pt.getRawType() == genericClass) {
+                    return pt.getActualTypeArguments();
+                }
+                if (pt.getRawType() instanceof Class<?> ifaceCls) {
+                    final Type[] nested = getGenericTypeArguments(ifaceCls, genericClass);
+                    if (nested != null) {
+                        return nested;
+                    }
+                }
+            } else if (genericInterface instanceof Class<?> ifaceCls) {
+                final Type[] nested = getGenericTypeArguments(ifaceCls, genericClass);
+                if (nested != null) {
+                    return nested;
+                }
+            }
+        }
+
+        final Type genericSuper = cls.getGenericSuperclass();
+        if (genericSuper instanceof ParameterizedType pt) {
+            if (pt.getRawType() == genericClass) {
+                return pt.getActualTypeArguments();
+            }
+            if (pt.getRawType() instanceof Class<?> superCls) {
+                return getGenericTypeArguments(superCls, genericClass);
+            }
+        } else if (genericSuper instanceof Class<?> superCls && superCls != Object.class) {
+            return getGenericTypeArguments(superCls, genericClass);
         }
 
         return null;
     }
 
-
+    /**
+     * Resolves the first generic element raw class of a parameterized collection type.
+     * Examples:
+     *   List&lt;String&gt; -&gt; String.class
+     *   List&lt;Map&lt;String, Integer&gt;&gt; -&gt; Map.class
+     *   List&lt;? extends Foo&gt; -&gt; Foo.class
+     *   List&lt;?&gt; -&gt; Object.class
+     */
     public static Class<?> getRawType(ParameterizedType type) {
-        return getRawType(type, null);
+        final Type[] args = type.getActualTypeArguments();
+        if (args.length == 0) {
+            return Object.class;
+        }
+        return resolveRawClass(args[0]);
     }
 
-    /**
-     * Search and find real generic value.
-     * Eg:
-     * private List<String> - will return String
-     * private List<Set<List<Integer>>> - will return Integer
-     *
-     * @param type - parameterized type
-     * @return raw type
-     */
-    private static Class<?> getRawType(ParameterizedType type, Class<?> lastType) {
-        final Type actualTypeArgument = type.getActualTypeArguments()[0];
-        if (actualTypeArgument instanceof Class) {
-            return (Class<?>) actualTypeArgument;
+    public static Class<?> resolveRawClass(Type type) {
+        if (type instanceof Class<?> cls) {
+            return cls;
         }
-
-        if (actualTypeArgument instanceof WildcardType) {
-            return lastType;
+        if (type instanceof ParameterizedType pt && pt.getRawType() instanceof Class<?> raw) {
+            return raw;
         }
-
-        return getRawType(
-                (ParameterizedType) actualTypeArgument,
-                (Class<?>) ((ParameterizedType) actualTypeArgument).getRawType()
-        );
+        if (type instanceof WildcardType wt) {
+            final Type[] upperBounds = wt.getUpperBounds();
+            if (upperBounds.length > 0) {
+                return resolveRawClass(upperBounds[0]);
+            }
+            return Object.class;
+        }
+        if (type instanceof TypeVariable<?> tv) {
+            final Type[] bounds = tv.getBounds();
+            if (bounds.length > 0) {
+                return resolveRawClass(bounds[0]);
+            }
+            return Object.class;
+        }
+        if (type instanceof GenericArrayType gat) {
+            final Class<?> comp = resolveRawClass(gat.getGenericComponentType());
+            return java.lang.reflect.Array.newInstance(comp, 0).getClass();
+        }
+        return Object.class;
     }
 }

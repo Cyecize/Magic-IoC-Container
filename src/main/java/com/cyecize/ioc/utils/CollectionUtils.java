@@ -16,6 +16,9 @@ public class CollectionUtils {
             return new HashSet<>();
         }
 
-        throw new ServiceInstantiationException("Cannot autowire collection of type %s.");
+        throw new ServiceInstantiationException(String.format(
+                "Cannot autowire collection of type '%s'.",
+                collectionCls.getName()
+        ));
     }
 }
