@@ -1,67 +1,77 @@
+# Magic-IoC-Container (3.0 — Java 25 LTS)
 
-Magic-IoC-Container
------------------------
-Custom made dependency container replicating the functionality of Spring Boot.
+Lightweight, pure-Java 25 dependency injection & AOP container powering **[Javache & Summer 1.4](https://github.com/Cyecize/Java-Web-Server)**.
 
-Main Features
------------------------
-* Create instance of your services
-* Automatically resolve dependencies
-* Create Beans
-* Add your own custom mapping annotations for services and beans
-* Manage instantiated services (get them by annotation, qualifier, type)
-* Reload instantiated services
-* Handle custom service and bean scopes by using proxies.
-* Enrich your service with aspects
+## Maven Repository (`https://mvn.cyecize.fun`)
 
-The Goal
------------------------
-This project is created with the purpose to help understand how IoC Containers work under the hood.
-There is a video series on youtube where I am building this project:
-https://www.youtube.com/watch?v=JHxFJwxb0FQ
-* Note that after the video I've made changes to the app so if you are coming from there, please checkout to the following commit to be able to follow more easily.
-* commit hash: 4ba9ad9eee6014598e356f2bb16e6819e53948fb -> Added project source code.
+- **v3.0 (Java 25 LTS):** `com.cyecize:ioc:3.0`
+- **v2.0 (Java 11 legacy archive):** `com.cyecize:ioc:2.0`
 
-How to run the app?
-------------------
-* Run 'mvn package' and get the generated jar file.
-* Import it into your project
-* In your main method call 'MagicInjector.run(YourStartupClass.class);'
-* Annotate your startup class with @Service
-* Create a void method and annotate it with @StartUp
+```xml
+<repositories>
+    <repository>
+        <id>cyecize-releases</id>
+        <name>Cyecize Releases</name>
+        <url>https://mvn.cyecize.fun/releases</url>
+    </repository>
+</repositories>
 
-You can also run the app with 'MagicInjector.run(YourStartupClass.class, new MagicConfiguration());'.
+<dependencies>
+    <dependency>
+        <groupId>com.cyecize</groupId>
+        <artifactId>ioc</artifactId>
+        <version>3.0</version>
+    </dependency>
+</dependencies>
+```
 
-Supported annotations by default: 
-* Bean - Specify bean producing method.
-* Service - Specify service.
-* Autowired - Specify which constructor will be used to create instance of a service.
-also you can annotate fields with this annotation.
-* PostConstruct - Specify a method that will be executed after the service has been created.
-* PreDestroy - Specify a method that will be executed just before the service has been disposed.
-* StartUp - Specify the startup method for the app.
-* AliasFor - You can use this annotation to integrate your own annotations with MagicInjector
-AliasFor works with Autowired, NamedInstance, Nullable, PostConstruct, PreDestroy, Qualifier.
-* NamedInstance - Specify the name of the service / bean.
-* Nullable - required dependency can be null.
-* Qualifier - Specify the name of the dependency that you are requiring.
-* Scope - Specify the scope of the service. **SINGLETON**, **PROTOTYPE** or **PROXY**.
+---
 
-You can use the configuration to provide custom annotations that can act like @Bean and @Service.
+## What's New in 3.0
 
-The benefit of that is that you might have some services that you might want to filter out by something and 
-custom annotations is a good approach.
+- **Java 25 LTS & ByteBuddy + Objenesis:** Replaces legacy CGLIB/Javassist (`--add-opens` hackery) with **ByteBuddy 1.17.5 + Objenesis 3.4**, supporting concrete-class proxies without requiring no-arg constructors and executing constructors exactly once.
+- **Thread-Safe Container & True Concurrency:** Concurrent `ScopeProvider` SPI for custom scopes (`REQUEST`, `SESSION`, thread-local, etc.), non-mutating `getNewInstance(...)`, atomic proxy reload, and zero spurious `PROTOTYPE` instantiations on unrelated lookups.
+- **Spring-Style Extensibility SPIs:**
+  - `@Import(...)` meta-annotation enabling `@Enable*` feature annotations (`@EnableMapStruct`, `@EnableWebSocket`, `@EnableAsync`, `@EnableScheduling`).
+  - `ServiceRegistrar` for programmatic bean registration (e.g., generated MapStruct mappers).
+  - `ServicePostProcessor` (`postProcessBeforeInitialization` / `postProcessAfterInitialization`).
+  - `MagicPlugin` bundle SPI + `addAnnotationAlias` (auto-bridging `jakarta.inject.Inject` / `Named` without hard dependencies).
+- **`@Primary` & `@Order`:** Deterministic disambiguation and ordered `List<T>` / `Collection<T>` injection.
+- **Sibling `@Bean` Topological Ordering:** Intra-config `@Bean` methods depending on one another instantiate cleanly in dependency order regardless of JVM reflection order.
+- **`AutoCloseable` Lifecycle:** `DependencyContainer.close()` invokes `@PreDestroy` hooks reliably on shutdown, and AOP `ServiceMethodAspectHandler` receives unwrapped target exceptions.
 
-Also you can access the DependencyContainer instance this way 'DependencyContainer dc = MagicInjector.run(...)' or
-by requiring it from the startup method.
+---
 
-Documentation
-------------
-Currently there is no real documentation from where you can read, but 
-you can read the javadoc or you can check out the integration tests located [here](https://github.com/Cyecize/Magic-IoC-Container-Tests).
-Also you can check out [Java Web Server](https://github.com/Cyecize/java-web-server/) 
-where this app is heavily utilized from the MVC framework.
+## Quick Start
 
-More info
--------------
-If you are having trouble running the app, contact me at ceci2205@abv.bg .
+```java
+@Service
+public class Application {
+    public static void main(String[] args) {
+        try (DependencyContainer container = MagicInjector.run(Application.class)) {
+            container.getService(MyService.class).run();
+        }
+    }
+}
+```
+
+### Supported Annotations
+
+- `@Service`, `@Bean`, `@Autowired`, `@Qualifier`, `@NamedInstance`, `@Nullable`
+- `@Primary`, `@Order`, `@Scope` (`SINGLETON`, `PROTOTYPE`, `PROXY`)
+- `@PostConstruct`, `@PreDestroy`, `@StartUp`
+- `@Import`, `@AliasFor`
+
+---
+
+## Building & Publishing
+
+```bash
+# Run unit tests
+./mvnw clean test
+
+# Build, test, and publish to https://mvn.cyecize.fun/releases
+./mvnw clean deploy
+```
+
+Integration test suite: [Magic-IoC-Container-Tests](https://github.com/Cyecize/Magic-IoC-Container-Tests).
