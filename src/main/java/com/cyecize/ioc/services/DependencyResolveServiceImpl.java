@@ -27,9 +27,15 @@ import java.util.stream.Collectors;
 
 public class DependencyResolveServiceImpl implements DependencyResolveService {
     private final InstantiationConfiguration configuration;
+    private final ServiceDetails selfContainerService;
 
     public DependencyResolveServiceImpl(InstantiationConfiguration configuration) {
+        this(configuration, null);
+    }
+
+    public DependencyResolveServiceImpl(InstantiationConfiguration configuration, ServiceDetails selfContainerService) {
         this.configuration = configuration;
+        this.selfContainerService = selfContainerService;
     }
 
     @Override
@@ -153,6 +159,14 @@ public class DependencyResolveServiceImpl implements DependencyResolveService {
                 ));
             }
             // @Nullable with explicit missing @Qualifier -> intentionally null / empty collection (do not fall through!)
+            return List.of();
+        }
+
+        if (this.selfContainerService != null
+                && dependencyParam.getInstanceName() == null
+                && dependencyType.isAssignableFrom(DependencyContainer.class)
+                && dependencyType != Object.class) {
+            dependencyParam.setServiceDetails(this.selfContainerService);
             return List.of();
         }
 

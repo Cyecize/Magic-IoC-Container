@@ -1,6 +1,7 @@
 package com.cyecize.ioc.services;
 
 import com.cyecize.ioc.enums.ScopeType;
+import com.cyecize.ioc.handlers.ServicePostProcessor;
 import com.cyecize.ioc.models.EnqueuedServiceDetails;
 import com.cyecize.ioc.models.ServiceBeanDetails;
 import com.cyecize.ioc.models.ServiceDetails;
@@ -9,19 +10,28 @@ import com.cyecize.ioc.utils.ProxyUtils;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
 /**
- * {@link ServicesInstantiationService} implementation.
+ * {@link ServicesInstantiationService} implementation with {@link ServicePostProcessor} lifecycle support.
  */
 public class ServicesInstantiationServiceImpl implements ServicesInstantiationService {
 
     private final DependencyResolveService dependencyResolveService;
+    private final List<ServicePostProcessor> configuredPostProcessors;
 
     public ServicesInstantiationServiceImpl(DependencyResolveService dependencyResolveService) {
+        this(dependencyResolveService, Collections.emptyList());
+    }
+
+    public ServicesInstantiationServiceImpl(DependencyResolveService dependencyResolveService,
+                                            List<ServicePostProcessor> configuredPostProcessors) {
         this.dependencyResolveService = dependencyResolveService;
+        this.configuredPostProcessors = configuredPostProcessors != null
+                ? new ArrayList<>(configuredPostProcessors) : new ArrayList<>();
     }
 
     @Override
@@ -30,38 +40,73 @@ public class ServicesInstantiationServiceImpl implements ServicesInstantiationSe
                 .resolveDependencies(mappedServices);
 
         final Set<ServiceDetails> allServicesAndBeans = new LinkedHashSet<>();
+        final List<ServicePostProcessor> activeProcessors = new ArrayList<>(this.configuredPostProcessors);
 
         for (EnqueuedServiceDetails service : enqueuedServiceDetails) {
-            this.instantiateService(service);
+            this.instantiateService(service, activeProcessors);
             final ServiceDetails sd = service.getServiceDetails();
             allServicesAndBeans.add(sd);
+            if (sd.getActualInstance() instanceof ServicePostProcessor discovered
+                    && !activeProcessors.contains(discovered)) {
+                activeProcessors.add(discovered);
+            }
             if (sd.getBeans() != null) {
-                allServicesAndBeans.addAll(sd.getBeans());
+                for (ServiceBeanDetails bean : sd.getBeans()) {
+                    allServicesAndBeans.add(bean);
+                    if (bean.getActualInstance() instanceof ServicePostProcessor discovered
+                            && !activeProcessors.contains(discovered)) {
+                        activeProcessors.add(discovered);
+                    }
+                }
+            }
+        }
+
+        // Invoke postProcessAfterInitialization across all managed services once all processors are active
+        if (!activeProcessors.isEmpty()) {
+            for (ServiceDetails sd : allServicesAndBeans) {
+                if (sd.getScopeProvider() != null || sd.getActualInstance() == null) {
+                    continue;
+                }
+                if (sd.getActualInstance() instanceof ServicePostProcessor) {
+                    continue;
+                }
+                Object current = sd.getActualInstance();
+                for (ServicePostProcessor processor : activeProcessors) {
+                    current = processor.postProcessAfterInitialization(current, sd);
+                }
+                if (current != sd.getActualInstance()) {
+                    sd.setInstance(current);
+                }
             }
         }
 
         return new ArrayList<>(allServicesAndBeans);
     }
 
-    private void instantiateService(EnqueuedServiceDetails enqueuedServiceDetails) {
+    private void instantiateService(EnqueuedServiceDetails enqueuedServiceDetails,
+                                    List<ServicePostProcessor> postProcessors) {
         final ServiceDetails serviceDetails = enqueuedServiceDetails.getServiceDetails();
         this.registerResolvedDependencies(enqueuedServiceDetails);
 
         final boolean alreadyProvided = serviceDetails.getActualInstance() != null;
 
-        // If backed by a custom ScopeProvider (e.g. REQUEST/SESSION), create the proxy eagerly
-        // without instantiating a bogus startup target outside any active request/session!
         if (serviceDetails.getScopeProvider() != null) {
             if (!serviceDetails.hasProxyInstance()) {
                 ProxyUtils.createProxyInstance(serviceDetails);
             }
         } else {
             if (!alreadyProvided) {
-                ObjectInstantiationUtils.createInstance(
+                Object instance = ObjectInstantiationUtils.createNewInstance(
                         serviceDetails,
                         enqueuedServiceDetails.getConstructorInstances(),
                         enqueuedServiceDetails.getFieldInstances()
                 );
+                if (!(instance instanceof ServicePostProcessor)) {
+                    for (ServicePostProcessor processor : postProcessors) {
+                        instance = processor.postProcessBeforeInitialization(instance, serviceDetails);
+                    }
+                }
+                serviceDetails.setInstance(instance);
             }
 
             if (serviceDetails.getScopeType() == ScopeType.PROXY && !serviceDetails.hasProxyInstance()) {
@@ -69,10 +114,10 @@ public class ServicesInstantiationServiceImpl implements ServicesInstantiationSe
             }
         }
 
-        this.registerBeans(serviceDetails);
+        this.registerBeans(serviceDetails, postProcessors);
     }
 
-    private void registerBeans(ServiceDetails serviceDetails) {
+    private void registerBeans(ServiceDetails serviceDetails, List<ServicePostProcessor> postProcessors) {
         if (serviceDetails.getBeans() == null) {
             return;
         }
@@ -86,7 +131,13 @@ public class ServicesInstantiationServiceImpl implements ServicesInstantiationSe
             }
 
             if (beanDetails.getActualInstance() == null) {
-                ObjectInstantiationUtils.createBeanInstance(beanDetails);
+                Object instance = ObjectInstantiationUtils.createNewInstance(beanDetails);
+                if (instance != null && !(instance instanceof ServicePostProcessor)) {
+                    for (ServicePostProcessor processor : postProcessors) {
+                        instance = processor.postProcessBeforeInitialization(instance, beanDetails);
+                    }
+                }
+                beanDetails.setInstance(instance);
             }
             if (beanDetails.getScopeType() == ScopeType.PROXY && !beanDetails.hasProxyInstance()) {
                 ProxyUtils.createBeanProxyInstance(beanDetails);

@@ -3,11 +3,17 @@ package com.cyecize.ioc.config.configurations;
 import com.cyecize.ioc.config.BaseSubConfiguration;
 import com.cyecize.ioc.config.MagicConfiguration;
 import com.cyecize.ioc.events.ServiceDetailsCreated;
+import com.cyecize.ioc.handlers.ServiceRegistrar;
+import com.cyecize.ioc.services.DirectoryResolverImpl;
 
+import java.io.File;
 import java.lang.annotation.Annotation;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -21,6 +27,14 @@ public class ScanningConfiguration extends BaseSubConfiguration {
 
     private final Set<ServiceDetailsCreated> serviceDetailsCreatedCallbacks;
 
+    private final Map<Class<? extends Annotation>, Set<Class<? extends Annotation>>> annotationAliases;
+
+    private final List<ServiceRegistrar> serviceRegistrars;
+
+    private final Set<File> additionalScanDirectories;
+
+    private boolean serviceLoaderPluginsEnabled;
+
     private ClassLoader classLoader;
 
     public ScanningConfiguration(MagicConfiguration parentConfig) {
@@ -28,7 +42,11 @@ public class ScanningConfiguration extends BaseSubConfiguration {
         this.customServiceAnnotations = new HashSet<>();
         this.customBeanAnnotations = new HashSet<>();
         this.additionalClasses = new HashMap<>();
-        this.serviceDetailsCreatedCallbacks = new HashSet<>();
+        this.serviceDetailsCreatedCallbacks = new LinkedHashSet<>();
+        this.annotationAliases = new HashMap<>();
+        this.serviceRegistrars = new ArrayList<>();
+        this.additionalScanDirectories = new LinkedHashSet<>();
+        this.serviceLoaderPluginsEnabled = true;
         this.classLoader = Thread.currentThread().getContextClassLoader();
     }
 
@@ -62,6 +80,33 @@ public class ScanningConfiguration extends BaseSubConfiguration {
         return this;
     }
 
+    public ScanningConfiguration addAnnotationAlias(Class<? extends Annotation> externalAnnotation,
+                                                    Class<? extends Annotation> magicAnnotation) {
+        this.annotationAliases.computeIfAbsent(externalAnnotation, k -> new LinkedHashSet<>()).add(magicAnnotation);
+        return this;
+    }
+
+    public ScanningConfiguration addServiceRegistrar(ServiceRegistrar registrar) {
+        this.serviceRegistrars.add(registrar);
+        return this;
+    }
+
+    public ScanningConfiguration addAdditionalScanRoot(Class<?> anchorClass) {
+        final String dir = new DirectoryResolverImpl().resolveDirectory(anchorClass).getDirectory();
+        this.additionalScanDirectories.add(new File(dir));
+        return this;
+    }
+
+    public ScanningConfiguration addAdditionalScanDirectory(File directory) {
+        this.additionalScanDirectories.add(directory);
+        return this;
+    }
+
+    public ScanningConfiguration enableServiceLoaderPlugins(boolean enabled) {
+        this.serviceLoaderPluginsEnabled = enabled;
+        return this;
+    }
+
     public ScanningConfiguration setClassLoader(ClassLoader classLoader) {
         this.classLoader = classLoader;
         return this;
@@ -81,6 +126,22 @@ public class ScanningConfiguration extends BaseSubConfiguration {
 
     public Set<ServiceDetailsCreated> getServiceDetailsCreatedCallbacks() {
         return this.serviceDetailsCreatedCallbacks;
+    }
+
+    public Map<Class<? extends Annotation>, Set<Class<? extends Annotation>>> getAnnotationAliases() {
+        return this.annotationAliases;
+    }
+
+    public List<ServiceRegistrar> getServiceRegistrars() {
+        return this.serviceRegistrars;
+    }
+
+    public Set<File> getAdditionalScanDirectories() {
+        return this.additionalScanDirectories;
+    }
+
+    public boolean isServiceLoaderPluginsEnabled() {
+        return this.serviceLoaderPluginsEnabled;
     }
 
     public ClassLoader getClassLoader() {

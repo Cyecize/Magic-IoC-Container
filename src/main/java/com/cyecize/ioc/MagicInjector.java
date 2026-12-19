@@ -5,7 +5,9 @@ import com.cyecize.ioc.annotations.Qualifier;
 import com.cyecize.ioc.annotations.StartUp;
 import com.cyecize.ioc.config.MagicConfiguration;
 import com.cyecize.ioc.enums.DirectoryType;
+import com.cyecize.ioc.enums.ScopeType;
 import com.cyecize.ioc.exceptions.ServiceInstantiationException;
+import com.cyecize.ioc.handlers.MagicPlugin;
 import com.cyecize.ioc.models.Directory;
 import com.cyecize.ioc.models.ServiceDetails;
 import com.cyecize.ioc.services.ClassLocator;
@@ -27,14 +29,19 @@ import com.cyecize.ioc.utils.GenericsUtils;
 
 import java.io.File;
 import java.lang.annotation.Annotation;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
 import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.ServiceLoader;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -58,18 +65,47 @@ public class MagicInjector {
     }
 
     public static DependencyContainer run(File[] startupDirectories, MagicConfiguration configuration) {
-        final ServicesScanningService scanningService = new ServicesScanningServiceImpl(configuration.scanning());
+        // Load ServiceLoader MagicPlugins if enabled
+        if (configuration.scanning().isServiceLoaderPluginsEnabled()) {
+            final ServiceLoader<MagicPlugin> plugins = ServiceLoader.load(
+                    MagicPlugin.class,
+                    configuration.scanning().getClassLoader()
+            );
+            for (MagicPlugin plugin : plugins) {
+                plugin.configure(configuration);
+            }
+        }
+
+        // Late-bound DependencyContainer proxy so any @Service or @Bean can inject DependencyContainer directly
+        final AtomicReference<DependencyContainer> containerRef = new AtomicReference<>();
+        final DependencyContainer containerProxy = createContainerSelfProxy(containerRef);
+        final ServiceDetails selfDetails = new ServiceDetails(
+                DependencyContainer.class, null, null, null, null, null, ScopeType.SINGLETON, new Field[0]
+        );
+        selfDetails.setInstance(containerProxy);
+
+        final Set<File> allDirectories = new LinkedHashSet<>(Arrays.asList(startupDirectories));
+        allDirectories.addAll(configuration.scanning().getAdditionalScanDirectories());
+
+        final ServicesScanningService scanningService = new ServicesScanningServiceImpl(
+                configuration.scanning(), configuration
+        );
         final ServicesInstantiationService instantiationService = new ServicesInstantiationServiceImpl(
-                new DependencyResolveServiceImpl(configuration.instantiations())
+                new DependencyResolveServiceImpl(configuration.instantiations(), selfDetails),
+                configuration.instantiations().getServicePostProcessors()
         );
 
         final Set<Class<?>> locatedClasses = new HashSet<>();
         final List<ServiceDetails> serviceDetails = new ArrayList<>();
-        final Runnable runnable = () -> {
-            locatedClasses.addAll(locateClasses(startupDirectories));
-            final Set<ServiceDetails> mappedServices = new HashSet<>(scanningService.mapServices(locatedClasses));
-            serviceDetails.addAll(new ArrayList<>(instantiationService.instantiateServicesAndBeans(mappedServices)));
-        };
+        final Runnable runnable = () -> AliasFinder.withAliases(
+                configuration.scanning().getAnnotationAliases(),
+                () -> {
+                    locatedClasses.addAll(locateClasses(allDirectories.toArray(new File[0])));
+                    final Set<ServiceDetails> mappedServices = new LinkedHashSet<>(scanningService.mapServices(locatedClasses));
+                    serviceDetails.addAll(instantiationService.instantiateServicesAndBeans(mappedServices));
+                    return null;
+                }
+        );
 
         if (configuration.general().isRunInNewThread()) {
             final AtomicReference<Throwable> failure = new AtomicReference<>();
@@ -110,7 +146,27 @@ public class MagicInjector {
             }
         }
 
-        return new DependencyContainerCached(locatedClasses, serviceDetails);
+        final DependencyContainer container = new DependencyContainerCached(locatedClasses, serviceDetails);
+        containerRef.set(container);
+        return container;
+    }
+
+    private static DependencyContainer createContainerSelfProxy(AtomicReference<DependencyContainer> ref) {
+        return (DependencyContainer) Proxy.newProxyInstance(
+                DependencyContainer.class.getClassLoader(),
+                new Class<?>[]{DependencyContainer.class},
+                (proxy, method, args) -> {
+                    final DependencyContainer delegate = ref.get();
+                    if (delegate == null) {
+                        throw new IllegalStateException("DependencyContainer is not initialized yet.");
+                    }
+                    try {
+                        return method.invoke(delegate, args);
+                    } catch (InvocationTargetException e) {
+                        throw e.getTargetException();
+                    }
+                }
+        );
     }
 
     private static Set<Class<?>> locateClasses(File[] startupDirectories) {

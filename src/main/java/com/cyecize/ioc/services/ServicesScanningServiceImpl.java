@@ -2,17 +2,23 @@ package com.cyecize.ioc.services;
 
 import com.cyecize.ioc.annotations.Autowired;
 import com.cyecize.ioc.annotations.Bean;
+import com.cyecize.ioc.annotations.Import;
 import com.cyecize.ioc.annotations.NamedInstance;
+import com.cyecize.ioc.annotations.Order;
 import com.cyecize.ioc.annotations.PostConstruct;
 import com.cyecize.ioc.annotations.PreDestroy;
+import com.cyecize.ioc.annotations.Primary;
 import com.cyecize.ioc.annotations.Scope;
 import com.cyecize.ioc.annotations.Service;
+import com.cyecize.ioc.config.MagicConfiguration;
 import com.cyecize.ioc.config.configurations.ScanningConfiguration;
 import com.cyecize.ioc.enums.ScopeType;
 import com.cyecize.ioc.events.ServiceDetailsCreated;
 import com.cyecize.ioc.exceptions.ClassLocationException;
 import com.cyecize.ioc.exceptions.ServiceInstantiationException;
 import com.cyecize.ioc.handlers.ServiceMethodAspectHandler;
+import com.cyecize.ioc.handlers.ServiceRegistrar;
+import com.cyecize.ioc.handlers.ServiceRegistry;
 import com.cyecize.ioc.models.MethodAspectHandlerDto;
 import com.cyecize.ioc.models.ServiceBeanDetails;
 import com.cyecize.ioc.models.ServiceDetails;
@@ -26,27 +32,39 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Type;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
- * {@link ServicesScanningService} implementation.
+ * {@link ServicesScanningService} implementation supporting meta-annotations, {@code @Import}/{@code @Enable*},
+ * {@link ServiceRegistrar}, {@code @Primary}, {@code @Order}, and method aspects.
  */
 public class ServicesScanningServiceImpl implements ServicesScanningService {
 
     private final ScanningConfiguration configuration;
+    private final MagicConfiguration rootConfiguration;
     private final Set<Class<? extends Annotation>> effectiveServiceAnnotations;
     private final Set<Class<? extends Annotation>> effectiveBeanAnnotations;
 
     public ServicesScanningServiceImpl(ScanningConfiguration configuration) {
+        this(configuration, configuration.and());
+    }
+
+    public ServicesScanningServiceImpl(ScanningConfiguration configuration, MagicConfiguration rootConfiguration) {
         this.configuration = configuration;
+        this.rootConfiguration = rootConfiguration;
         this.effectiveServiceAnnotations = new LinkedHashSet<>(configuration.getCustomServiceAnnotations());
         this.effectiveServiceAnnotations.add(Service.class);
         this.effectiveBeanAnnotations = new LinkedHashSet<>(configuration.getCustomBeanAnnotations());
@@ -55,23 +73,142 @@ public class ServicesScanningServiceImpl implements ServicesScanningService {
 
     @Override
     public Set<ServiceDetails> mapServices(Set<Class<?>> locatedClasses) {
-        final Map<Class<?>, Annotation> onlyServiceClasses = this.filterServiceClasses(locatedClasses);
+        // 1. Collect @Import targets (directly & via @Enable* meta-annotations)
+        final List<ServiceRegistrar> discoveredRegistrars = new ArrayList<>(this.configuration.getServiceRegistrars());
+        final Set<Class<?>> importedServiceClasses = new LinkedHashSet<>();
+        this.collectImports(locatedClasses, importedServiceClasses, discoveredRegistrars);
+
+        // 2. Filter scanned classes + additionalClasses + imported classes
+        final Map<Class<?>, Annotation> onlyServiceClasses = this.filterServiceClasses(locatedClasses, importedServiceClasses);
 
         final Set<ServiceDetails> serviceDetailsStorage = new LinkedHashSet<>();
         final Map<Class<? extends Annotation>, List<ServiceDetails>> aspectHandlerServices = new HashMap<>();
 
-        for (Map.Entry<Class<?>, Annotation> serviceAnnotationEntry : onlyServiceClasses.entrySet()) {
-            final Class<?> cls = serviceAnnotationEntry.getKey();
-            final Annotation annotation = serviceAnnotationEntry.getValue();
-
-            final ServiceDetails serviceDetails = this.buildServiceDetails(cls, annotation);
-            this.maybeAddAspectHandlerService(serviceDetails, aspectHandlerServices);
-            this.notifyServiceDetailsCreated(serviceDetails);
-            serviceDetailsStorage.add(serviceDetails);
+        for (Map.Entry<Class<?>, Annotation> entry : onlyServiceClasses.entrySet()) {
+            final ServiceDetails sd = this.buildServiceDetails(entry.getKey(), entry.getValue());
+            this.maybeAddAspectHandlerService(sd, aspectHandlerServices);
+            this.notifyServiceDetailsCreated(sd);
+            serviceDetailsStorage.add(sd);
         }
 
+        // 3. Invoke all ServiceRegistrars (registered via config or @Import/@Enable*)
+        if (!discoveredRegistrars.isEmpty()) {
+            final ServiceRegistry registry = this.createRegistry(serviceDetailsStorage, aspectHandlerServices);
+            for (ServiceRegistrar registrar : discoveredRegistrars) {
+                registrar.registerServices(Collections.unmodifiableSet(locatedClasses), registry, this.rootConfiguration);
+            }
+        }
+
+        // 4. Attach aspect handlers across all discovered & programmatically registered services
         this.applyAspectHandlerServices(aspectHandlerServices, serviceDetailsStorage);
         return serviceDetailsStorage;
+    }
+
+    private ServiceRegistry createRegistry(Set<ServiceDetails> storage,
+                                           Map<Class<? extends Annotation>, List<ServiceDetails>> aspectHandlerServices) {
+        return new ServiceRegistry() {
+            @Override
+            public ServiceDetails registerClass(Class<?> serviceType) {
+                return this.registerClass(serviceType, findServiceAnnotation(serviceType));
+            }
+
+            @Override
+            public ServiceDetails registerClass(Class<?> serviceType, Annotation annotation) {
+                final ServiceDetails sd = buildServiceDetails(serviceType, annotation);
+                this.addServiceDetails(sd);
+                return sd;
+            }
+
+            @Override
+            public <T> ServiceDetails registerInstance(Class<T> serviceType, T instance) {
+                return this.registerInstance(serviceType, null, instance);
+            }
+
+            @Override
+            public <T> ServiceDetails registerInstance(Class<T> serviceType, String instanceName, T instance) {
+                final ServiceDetails sd = new ServiceDetails(
+                        serviceType, null, null, instanceName, null, null, ScopeType.SINGLETON, new Field[0]
+                );
+                sd.setInstance(instance);
+                this.addServiceDetails(sd);
+                return sd;
+            }
+
+            @Override
+            @SuppressWarnings("unchecked")
+            public <T> ServiceDetails registerFactory(Class<T> serviceType, Supplier<T> factory, ScopeType scopeType) {
+                final ServiceDetails sd = new ServiceDetails(
+                        serviceType, null, null, null, null, null,
+                        scopeType != null ? scopeType : ScopeType.SINGLETON,
+                        new Field[0]
+                );
+                sd.setInstanceFactory((Supplier<Object>) factory);
+                this.addServiceDetails(sd);
+                return sd;
+            }
+
+            @Override
+            public void addServiceDetails(ServiceDetails serviceDetails) {
+                maybeAddAspectHandlerService(serviceDetails, aspectHandlerServices);
+                notifyServiceDetailsCreated(serviceDetails);
+                storage.add(serviceDetails);
+            }
+
+            @Override
+            public boolean containsServiceType(Class<?> serviceType) {
+                return storage.stream().anyMatch(sd -> sd.getServiceType().equals(serviceType));
+            }
+
+            @Override
+            public Collection<ServiceDetails> getRegisteredServices() {
+                return Collections.unmodifiableCollection(storage);
+            }
+        };
+    }
+
+    private void collectImports(Set<Class<?>> locatedClasses,
+                                Set<Class<?>> importedServiceClasses,
+                                List<ServiceRegistrar> discoveredRegistrars) {
+        final Deque<Class<?>> queue = new ArrayDeque<>(locatedClasses);
+        queue.addAll(this.configuration.getAdditionalClasses().keySet());
+        final Set<Class<?>> visited = new HashSet<>();
+        final Set<Class<?>> registeredRegistrarTypes = new HashSet<>();
+        for (ServiceRegistrar existing : discoveredRegistrars) {
+            registeredRegistrarTypes.add(existing.getClass());
+        }
+
+        while (!queue.isEmpty()) {
+            final Class<?> cls = queue.poll();
+            if (cls == null || !visited.add(cls)) {
+                continue;
+            }
+
+            final List<Import> imports = AliasFinder.findAllMetaAnnotations(cls.getAnnotations(), Import.class);
+            for (Import imp : imports) {
+                for (Class<?> imported : imp.value()) {
+                    if (ServiceRegistrar.class.isAssignableFrom(imported) && !Modifier.isAbstract(imported.getModifiers())) {
+                        if (registeredRegistrarTypes.add(imported)) {
+                            discoveredRegistrars.add(this.instantiateRegistrar(imported));
+                        }
+                    } else if (!this.shouldSkipClass(imported)) {
+                        importedServiceClasses.add(imported);
+                        queue.add(imported);
+                    }
+                }
+            }
+        }
+    }
+
+    private ServiceRegistrar instantiateRegistrar(Class<?> registrarClass) {
+        try {
+            final Constructor<?> ctor = registrarClass.getDeclaredConstructor();
+            ctor.setAccessible(true);
+            return (ServiceRegistrar) ctor.newInstance();
+        } catch (Exception e) {
+            throw new ServiceInstantiationException(
+                    "Failed to instantiate @Import ServiceRegistrar: " + registrarClass.getName(), e
+            );
+        }
     }
 
     public ServiceDetails buildServiceDetails(Class<?> cls, Annotation annotation) {
@@ -85,12 +222,14 @@ public class ServicesScanningServiceImpl implements ServicesScanningService {
                 this.findScope(cls),
                 this.findAutowireAnnotatedFields(cls, new ArrayList<>()).toArray(new Field[0])
         );
-
+        serviceDetails.setPrimary(AliasFinder.isAnnotationPresent(cls.getDeclaredAnnotations(), Primary.class));
+        serviceDetails.setOrder(this.findOrder(cls.getDeclaredAnnotations()));
         serviceDetails.setBeans(this.findBeans(serviceDetails));
         return serviceDetails;
     }
 
-    private Map<Class<?>, Annotation> filterServiceClasses(Collection<Class<?>> scannedClasses) {
+    private Map<Class<?>, Annotation> filterServiceClasses(Collection<Class<?>> scannedClasses,
+                                                           Set<Class<?>> importedServiceClasses) {
         final Map<Class<?>, Annotation> locatedClasses = new LinkedHashMap<>();
 
         for (Class<?> cls : scannedClasses) {
@@ -101,6 +240,12 @@ public class ServicesScanningServiceImpl implements ServicesScanningService {
             final Annotation matched = this.findServiceAnnotation(cls);
             if (matched != null) {
                 locatedClasses.put(cls, matched);
+            }
+        }
+
+        for (Class<?> imported : importedServiceClasses) {
+            if (!locatedClasses.containsKey(imported) && !this.shouldSkipClass(imported)) {
+                locatedClasses.put(imported, this.findServiceAnnotation(imported));
             }
         }
 
@@ -152,7 +297,6 @@ public class ServicesScanningServiceImpl implements ServicesScanningService {
             return declared[0];
         }
 
-        // Prefer public no-arg constructor if multiple constructors exist without @Autowired
         for (Constructor<?> ctr : declared) {
             if (ctr.getParameterCount() == 0) {
                 ctr.setAccessible(true);
@@ -227,14 +371,17 @@ public class ServicesScanningServiceImpl implements ServicesScanningService {
             for (Class<? extends Annotation> beanAnnotation : this.effectiveBeanAnnotations) {
                 if (AliasFinder.isAnnotationPresent(methodDeclaredAnnotations, beanAnnotation)) {
                     method.setAccessible(true);
-                    beans.add(new ServiceBeanDetails(
+                    final ServiceBeanDetails bean = new ServiceBeanDetails(
                             method.getReturnType(),
                             method,
                             rootService,
                             AliasFinder.getAnnotation(methodDeclaredAnnotations, beanAnnotation),
                             this.findScope(method),
                             this.findInstanceName(methodDeclaredAnnotations)
-                    ));
+                    );
+                    bean.setPrimary(AliasFinder.isAnnotationPresent(methodDeclaredAnnotations, Primary.class));
+                    bean.setOrder(this.findOrder(methodDeclaredAnnotations));
+                    beans.add(bean);
                     break;
                 }
             }
@@ -266,6 +413,14 @@ public class ServicesScanningServiceImpl implements ServicesScanningService {
             return scope.value();
         }
         return ScopeType.DEFAULT_SCOPE;
+    }
+
+    private int findOrder(Annotation[] annotations) {
+        final Annotation orderAnn = AliasFinder.getAnnotation(annotations, Order.class);
+        if (orderAnn instanceof Order order) {
+            return order.value();
+        }
+        return Integer.MAX_VALUE;
     }
 
     private String findInstanceName(Annotation[] annotations) {
@@ -318,7 +473,6 @@ public class ServicesScanningServiceImpl implements ServicesScanningService {
                 continue;
             }
 
-            // Preserve PROTOTYPE scope; upgrade SINGLETON services to PROXY so aspects intercept calls.
             if (service.getScopeType() == ScopeType.SINGLETON) {
                 service.setScopeType(ScopeType.PROXY);
             }
