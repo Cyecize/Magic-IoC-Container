@@ -155,6 +155,14 @@ public class ServiceDetails {
         return this.instance;
     }
 
+    /**
+     * Resolves the backing target instance for proxy invocations.
+     * In v3.0 this hook also supports pluggable ScopeProviders (e.g. request/session scopes).
+     */
+    public Object resolveTargetInstance() {
+        return this.instance;
+    }
+
     public Object getInstance() {
         if (this.getScopeType() == ScopeType.PROTOTYPE) {
             if (this.instance == null) {

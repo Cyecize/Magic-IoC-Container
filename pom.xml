@@ -4,31 +4,67 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <groupId>com.demo</groupId>
-    <artifactId>magic-injector</artifactId>
-    <version>2.0</version>
+    <groupId>com.cyecize</groupId>
+    <artifactId>ioc</artifactId>
+    <version>3.0</version>
+    <packaging>jar</packaging>
+
+    <name>Magic IoC Container</name>
+    <description>Lightweight dependency injection and AOP container for Java 25 LTS</description>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <maven.compiler.release>25</maven.compiler.release>
+        <bytebuddy.version>1.17.5</bytebuddy.version>
+        <objenesis.version>3.4</objenesis.version>
+        <junit.version>5.12.2</junit.version>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>net.bytebuddy</groupId>
+            <artifactId>byte-buddy</artifactId>
+            <version>${bytebuddy.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.objenesis</groupId>
+            <artifactId>objenesis</artifactId>
+            <version>${objenesis.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>${junit.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
     <build>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.14.0</version>
                 <configuration>
-                    <source>11</source>
-                    <target>11</target>
+                    <release>${maven.compiler.release}</release>
+                    <parameters>true</parameters>
                 </configuration>
             </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
-                <artifactId>maven-shade-plugin</artifactId>
-                <version>3.2.4</version>
-                <configuration>
-                    <!-- put your configurations here -->
-                </configuration>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.5.3</version>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-source-plugin</artifactId>
+                <version>3.3.1</version>
                 <executions>
                     <execution>
-                        <phase>package</phase>
+                        <id>attach-sources</id>
                         <goals>
-                            <goal>shade</goal>
+                            <goal>jar-no-fork</goal>
                         </goals>
                     </execution>
                 </executions>
@@ -36,19 +72,16 @@
         </plugins>
     </build>
 
-    <dependencies>
-        <!-- https://mvnrepository.com/artifact/org.javassist/javassist -->
-        <dependency>
-            <groupId>org.javassist</groupId>
-            <artifactId>javassist</artifactId>
-            <version>3.28.0-GA</version>
-        </dependency>
-
-    </dependencies>
+    <distributionManagement>
+        <repository>
+            <id>cyecize-releases</id>
+            <name>Cyecize Releases</name>
+            <url>https://mvn.cyecize.fun/releases</url>
+        </repository>
+        <snapshotRepository>
+            <id>cyecize-snapshots</id>
+            <name>Cyecize Snapshots</name>
+            <url>https://mvn.cyecize.fun/snapshots</url>
+        </snapshotRepository>
+    </distributionManagement>
 </project>
-
-<!--
-
-mvn deploy:deploy-file -Durl=file://C:\_projects\javache\LocalRepository -Dfile="original-magic-injector-2.0.jar" -DgroupId=com.cyecize  -DartifactId=ioc -Dpackaging=jar -Dversion="2.0" -DpomFile=../ioc.pom
-
--->

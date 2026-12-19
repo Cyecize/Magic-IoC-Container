@@ -2,7 +2,9 @@ package com.cyecize.ioc.models;
 
 import com.cyecize.ioc.handlers.MethodInvocationChain;
 import com.cyecize.ioc.handlers.ServiceMethodAspectHandler;
-import javassist.util.proxy.MethodHandler;
+import net.bytebuddy.implementation.bind.annotation.AllArguments;
+import net.bytebuddy.implementation.bind.annotation.Origin;
+import net.bytebuddy.implementation.bind.annotation.RuntimeType;
 
 import java.lang.annotation.Annotation;
 import java.lang.reflect.InvocationTargetException;
@@ -10,7 +12,7 @@ import java.lang.reflect.Method;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
-public class MethodInvocationHandlerImpl implements MethodHandler {
+public class MethodInvocationHandlerImpl {
 
     private final ServiceDetails serviceDetails;
 
@@ -18,36 +20,81 @@ public class MethodInvocationHandlerImpl implements MethodHandler {
         this.serviceDetails = serviceDetails;
     }
 
-    @Override
+    @RuntimeType
     @SuppressWarnings("unchecked")
-    public Object invoke(Object self, Method thisMethod, Method proceed, Object[] args) throws Throwable {
-        try {
-            if (!this.serviceDetails.getMethodAspectHandlers().containsKey(thisMethod)) {
-                return thisMethod.invoke(this.serviceDetails.getActualInstance(), args);
-            }
+    public Object invoke(@Origin Method thisMethod, @AllArguments Object[] args) throws Throwable {
+        final Object target = this.serviceDetails.resolveTargetInstance();
+        final List<MethodAspectHandlerDto> aspectHandlers = this.findAspectHandlers(thisMethod);
 
-            final List<MethodAspectHandlerDto> aspectHandlers = this.serviceDetails.getMethodAspectHandlers().get(thisMethod);
+        if (aspectHandlers == null || aspectHandlers.isEmpty()) {
+            return invokeUnwrapped(thisMethod, target, args);
+        }
 
-            final AtomicReference<MethodInvocationChain> invocationChain = new AtomicReference<>(() -> thisMethod.invoke(
-                    this.serviceDetails.getActualInstance(), args
+        final AtomicReference<MethodInvocationChain> invocationChain = new AtomicReference<>(
+                () -> invokeUnwrapped(thisMethod, target, args)
+        );
+
+        for (MethodAspectHandlerDto serviceAspectHandler : aspectHandlers) {
+            final ServiceMethodAspectHandler<Annotation> aspectHandler = (ServiceMethodAspectHandler<Annotation>)
+                    serviceAspectHandler.getServiceDetails().getInstance();
+
+            final MethodInvocationChain next = invocationChain.get();
+            final Annotation aspectAnnotation = findMethodAnnotation(thisMethod, target, serviceAspectHandler.getAnnotation());
+            invocationChain.set(() -> aspectHandler.proceed(
+                    aspectAnnotation,
+                    thisMethod,
+                    args,
+                    next
             ));
+        }
 
-            for (MethodAspectHandlerDto serviceAspectHandler : aspectHandlers) {
-                final ServiceMethodAspectHandler<Annotation> aspectHandler = (ServiceMethodAspectHandler<Annotation>)
-                        serviceAspectHandler.getServiceDetails().getInstance();
+        return invocationChain.get().proceed();
+    }
 
-                final MethodInvocationChain next = invocationChain.get();
-                invocationChain.set(() -> aspectHandler.proceed(
-                        thisMethod.getAnnotation(serviceAspectHandler.getAnnotation()),
-                        thisMethod,
-                        args,
-                        next
-                ));
+    private List<MethodAspectHandlerDto> findAspectHandlers(Method invokedMethod) {
+        final List<MethodAspectHandlerDto> direct = this.serviceDetails.getMethodAspectHandlers().get(invokedMethod);
+        if (direct != null) {
+            return direct;
+        }
+        // Fallback for interface/overridden bridge methods matching by name + parameter types
+        for (var entry : this.serviceDetails.getMethodAspectHandlers().entrySet()) {
+            final Method candidate = entry.getKey();
+            if (candidate.getName().equals(invokedMethod.getName())
+                    && java.util.Arrays.equals(candidate.getParameterTypes(), invokedMethod.getParameterTypes())) {
+                return entry.getValue();
             }
+        }
+        return null;
+    }
 
-            return invocationChain.get().proceed();
+    private static Annotation findMethodAnnotation(Method invokedMethod, Object target, Class<? extends Annotation> annotationType) {
+        Annotation ann = invokedMethod.getAnnotation(annotationType);
+        if (ann != null || target == null) {
+            return ann;
+        }
+        try {
+            final Method implMethod = target.getClass().getMethod(invokedMethod.getName(), invokedMethod.getParameterTypes());
+            return implMethod.getAnnotation(annotationType);
+        } catch (NoSuchMethodException ignored) {
+            return null;
+        }
+    }
+
+    static Object invokeUnwrapped(Method method, Object target, Object[] args) throws Exception {
+        if (!method.canAccess(target)) {
+            method.setAccessible(true);
+        }
+        try {
+            return method.invoke(target, args);
         } catch (InvocationTargetException ex) {
-            throw ex.getTargetException();
+            final Throwable targetEx = ex.getTargetException();
+            if (targetEx instanceof Exception exception) {
+                throw exception;
+            }
+            if (targetEx instanceof Error error) {
+                throw error;
+            }
+            throw new RuntimeException(targetEx);
         }
     }
 }
